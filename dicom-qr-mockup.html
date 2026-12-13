@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weasis — DICOM Query/Retrieve · RadiAnt-style mockup v2</title>
+<style>
+  :root{
+    --bg:#f0f0f0; --panel:#ffffff; --panel2:#f7f7f7; --border:#d6d6d6; --border2:#c4c4c4;
+    --text:#1b1b1b; --muted:#6b6b6b; --accent:#0f6cbd; --accent-text:#ffffff;
+    --input:#ffffff; --hover:#e8f0fe; --selected:#dbeafe; --warn:#b45309; --warn-bg:#fef3c7;
+    --radius:6px; --shadow:0 1px 3px rgba(0,0,0,.12),0 4px 14px rgba(0,0,0,.08);
+  }
+  [data-theme="dark"]{
+    --bg:#1e1e1e; --panel:#2b2b2b; --panel2:#333333; --border:#4a4a4a; --border2:#5a5a5a;
+    --text:#e8e8e8; --muted:#a8a8a8; --accent:#4c9aff; --accent-text:#0b1220;
+    --input:#3a3a3a; --hover:#3d4a63; --selected:#2f4a73; --warn:#fbbf24; --warn-bg:#4a3a10;
+    --shadow:0 1px 3px rgba(0,0,0,.5),0 4px 14px rgba(0,0,0,.4);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.45}
+  .wrap{max-width:1240px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:24px;margin:0 0 6px}
+  h2{font-size:17px;margin:34px 0 10px}
+  h3{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+  .sub{color:var(--muted);max-width:900px}
+  .badges{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 4px}
+  .badge{border:1px solid var(--border2);background:var(--panel);border-radius:999px;padding:4px 12px;font-size:12.5px}
+  .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0 6px}
+  .seg{display:inline-flex;border:1px solid var(--border2);border-radius:8px;overflow:hidden;background:var(--panel)}
+  .seg button{border:0;background:transparent;color:var(--text);padding:8px 16px;cursor:pointer;font-size:13.5px}
+  .seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-text);font-weight:600}
+  .note{font-size:13px;color:var(--muted)}
+  .dialog{background:var(--panel);border:1px solid var(--border2);border-radius:10px;box-shadow:var(--shadow);overflow:hidden;margin-top:14px;position:relative}
+  .dialog-head{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);background:var(--panel2)}
+  .dialog-head .title{font-weight:600;font-size:15px}
+  .dialog-head .crumb{color:var(--muted);font-size:12.5px}
+  .dialog-body{padding:14px 16px}
+  .dialog-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--border);background:var(--panel2)}
+  .btn{border:1px solid var(--border2);background:var(--panel);color:var(--text);border-radius:var(--radius);padding:7px 14px;font-size:13.5px;cursor:pointer;display:inline-flex;align-items:center;gap:7px}
+  .btn:hover{background:var(--hover)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text);font-weight:600;padding:8px 22px}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.icon{padding:7px 9px}
+  .field{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .field label{font-size:12px;color:var(--muted)}
+  select,input[type="text"],input[type="date"]{background:var(--input);color:var(--text);border:1px solid var(--border2);border-radius:var(--radius);padding:7px 9px;font-size:13.5px;width:100%}
+  select:focus,input:focus{outline:2px solid var(--accent);outline-offset:0;border-color:var(--accent)}
+  input:disabled,select:disabled{opacity:.5}
+  .row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+  .grow{flex:1 1 220px}
+  .section{border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:12px;background:var(--panel)}
+  .section-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+  .section-head .hint{font-size:12px;color:var(--muted)}
+  .tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:12px}
+  .tabs button{border:1px solid var(--border);border-bottom:0;background:var(--panel2);color:var(--text);padding:8px 16px;border-radius:8px 8px 0 0;cursor:pointer;font-size:13.5px}
+  .tabs button[aria-selected="true"]{background:var(--panel);font-weight:600}
+  .tabpane{border:1px solid var(--border);border-radius:0 8px 8px 8px;padding:12px}
+  .search-hero{display:flex;gap:8px;align-items:stretch}
+  .search-hero select{flex:0 0 210px}
+  .search-wrap{flex:1;position:relative;display:flex}
+  .search-wrap input{padding-right:44px;height:100%}
+  .fuzzy{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:1px solid var(--border2);background:var(--panel2);border-radius:5px;width:32px;height:26px;cursor:pointer;font-size:12px;color:var(--muted)}
+  .fuzzy[aria-pressed="true"]{background:var(--accent);color:var(--accent-text);border-color:var(--accent);font-weight:700}
+  .actionbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:12px;margin-top:2px}
+  .actionbar .spacer{flex:1}
+  .spinner{width:18px;height:18px;border-radius:50%;border:2.5px solid var(--border2);border-top-color:var(--accent);animation:spin .8s linear infinite;display:none}
+  .spinner.on{display:inline-block}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .warn{display:none;background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn);border-radius:6px;padding:5px 10px;font-size:12.5px}
+  .warn.on{display:inline-block}
+  /* Dropdown popups */
+  .dd{position:relative;display:inline-block}
+  .dd-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:30;min-width:260px;max-height:320px;overflow:auto;background:var(--panel);border:1px solid var(--border2);border-radius:8px;box-shadow:var(--shadow);padding:6px}
+  .dd-menu label{display:flex;gap:8px;align-items:center;padding:5px 8px;border-radius:5px;cursor:pointer;font-size:13.5px;white-space:nowrap}
+  .dd-menu label:hover{background:var(--hover)}
+  .dd-menu .dd-item{padding:6px 8px;border-radius:5px;cursor:pointer;font-size:13.5px;white-space:nowrap}
+  .dd-menu .dd-item:hover{background:var(--hover)}
+  .dd-menu .dd-item[aria-selected="true"]{background:var(--selected);font-weight:600}
+  .dd-menu .sep{height:1px;background:var(--border);margin:5px 4px}
+  /* Settings popup */
+  .overlay{position:absolute;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:40}
+  .overlay.on{display:flex}
+  .popup{background:var(--panel);border:1px solid var(--border2);border-radius:10px;box-shadow:var(--shadow);width:min(520px,92%);padding:16px}
+  .popup h4{margin:0 0 12px;font-size:15px}
+  /* Tables */
+  .tablewrap{border:1px solid var(--border);border-radius:8px;overflow:auto}
+  .study-scroll{height:260px;min-height:120px;max-height:70vh;overflow:auto;resize:vertical;border:0;border-radius:0}
+  .study-scroll table{border-collapse:separate;border-spacing:0}
+  .study-scroll thead th{z-index:2}
+  th.sortable{cursor:pointer;user-select:none}
+  th.sortable:hover{color:var(--accent);background:var(--hover)}
+  th.sortable button{all:unset;cursor:pointer;display:block;width:100%;white-space:nowrap}
+  .split-handle{height:12px;background:var(--panel2);border-top:1px solid var(--border);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:center;cursor:row-resize;touch-action:none;user-select:none;color:var(--muted)}
+  .split-handle::after{content:"";width:44px;height:4px;border-top:1px solid var(--border2);border-bottom:1px solid var(--border2)}
+  .split-handle:hover{background:var(--hover)}
+  .split-handle.dragging{background:var(--selected);box-shadow:inset 0 0 0 1px var(--accent)}
+  .toast{position:fixed;right:22px;bottom:22px;z-index:60;background:var(--panel);color:var(--text);border:1px solid var(--accent);border-radius:8px;padding:12px 16px;box-shadow:var(--shadow);max-width:min(460px,90vw)}
+  table{width:100%;border-collapse:collapse;background:var(--panel);font-size:13px;min-width:980px}
+  th,td{padding:7px 10px;text-align:left;border-bottom:1px solid var(--border);white-space:nowrap}
+  th{background:var(--panel2);font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);position:sticky;top:0}
+  tbody tr{cursor:pointer}
+  tbody tr:hover{background:var(--hover)}
+  tbody tr.hl{background:var(--selected)}
+  tbody tr.hl td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+  .sep{height:10px;background:var(--panel2);border-top:1px solid var(--border);border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 12px;font-size:11.5px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+  .statusbar{display:flex;gap:16px;align-items:center;padding:8px 12px;background:var(--panel2);border-top:1px solid var(--border);font-size:12.5px;color:var(--muted)}
+  .statusbar .right{margin-left:auto}
+  .empty{padding:22px;text-align:center;color:var(--muted)}
+  .hidden{display:none !important}
+  table.map{width:100%;min-width:0;border-collapse:collapse;background:var(--panel);border:1px solid var(--border);border-radius:8px;overflow:hidden;font-size:13.5px}
+  table.map th,table.map td{padding:8px 12px;text-align:left;border-bottom:1px solid var(--border);white-space:normal;vertical-align:top}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  @media (max-width:900px){.cols{grid-template-columns:1fr}}
+  ul.tight{margin:6px 0;padding-left:20px}
+  ul.tight li{margin:4px 0}
+  .callout{border-left:4px solid var(--accent);background:var(--panel);border-radius:0 8px 8px 0;padding:12px 16px;margin:14px 0}
+  footer{margin-top:36px;color:var(--muted);font-size:12.5px;border-top:1px solid var(--border);padding-top:14px}
+  code{background:var(--panel2);border:1px solid var(--border);border-radius:4px;padding:0 5px;font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap" data-theme="light" id="wrap">
+  <h1>DICOM Query / Retrieve — RadiAnt-style mockup <span style="color:var(--accent)">v2</span></h1>
+  <p class="sub">Updated per your feedback. Still <b>mockup only — no Java changed</b>. Try: ⚙ <b>Settings</b> popup · <b>Modalities</b> dropdown · <b>Dates</b> presets (Custom enables From–To) · <b>Search</b> · click a study row to load its series below.</p>
+  <div class="badges">
+    <span class="badge"><b>v2 changes:</b> DICOM Source → ⚙ Settings popup</span>
+    <span class="badge"><b>Renamed:</b> Search Criteria → PACS Search</span>
+    <span class="badge"><b>Removed:</b> saved search · Patient filters · Limit/Page · checkboxes</span>
+    <span class="badge"><b>New:</b> study table + series table (highlight-driven)</span>
+  </div>
+
+  <div class="toolbar" role="group" aria-label="Mockup controls">
+    <div class="seg" id="viewSeg">
+      <button type="button" data-view="current" aria-pressed="false">Current Weasis</button>
+      <button type="button" data-view="proposed" aria-pressed="true">Proposed v2</button>
+    </div>
+    <div class="seg" id="themeSeg">
+      <button type="button" data-theme-btn="light" aria-pressed="true">☀ Light (app default)</button>
+      <button type="button" data-theme-btn="dark" aria-pressed="false">☾ Dark (app dark theme)</button>
+    </div>
+  </div>
+
+  <!-- ============ CURRENT (unchanged reference) ============ -->
+  <section id="view-current" class="hidden" aria-label="Current Weasis layout">
+    <div class="dialog">
+      <div class="dialog-head"><span class="title">Import DICOM</span><span class="crumb">› DICOM Query/Retrieve</span></div>
+      <div class="dialog-body">
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" data-tab="source" aria-selected="true">DICOM Source</button>
+          <button type="button" role="tab" data-tab="criteria" aria-selected="false">Search Criteria</button>
+        </div>
+        <div class="tabpane" id="tab-source">
+          <div class="row" style="margin-bottom:10px">
+            <div class="field grow"><label>Archive</label><select><option>PACS — Hospital Archive (192.168.1.10)</option><option>QIDO-RS — Imaging Server</option></select></div>
+            <div class="field"><label>Retrieve</label><select><option>C-MOVE</option><option>C-GET</option><option>WADO</option></select></div>
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            <div class="field grow"><label>Calling Node</label><select><option>WEASIS (default)</option><option>RADIANT</option></select></div>
+            <button class="btn" type="button">More Options</button>
+          </div>
+          <div class="row"><div class="field grow"><label>Charset</label><select><option>ISO_IR_192 (UTF-8)</option></select></div></div>
+        </div>
+        <div class="tabpane hidden" id="tab-criteria">
+          <div class="row" style="margin-bottom:10px">
+            <button class="btn" type="button">Modalities ▾</button>
+            <button class="btn" type="button">Dates ▾</button>
+            <span class="note">From</span><input type="date" style="width:auto">
+            <span class="note">To</span><input type="date" style="width:auto">
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            <select style="flex:0 0 190px"><option>Patient Name</option><option>Patient ID</option></select>
+            <div class="search-wrap grow"><input type="text" placeholder="Search value…"><button class="fuzzy" type="button" aria-pressed="false">ƒ</button></div>
+            <button class="btn" type="button">Patient filters ▾</button>
+          </div>
+          <div class="row">
+            <button class="btn" type="button">Clear</button><button class="btn" type="button">Save</button><button class="btn" type="button">Delete</button>
+            <select class="grow"><option>Empty</option></select>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px;align-items:center">
+          <span class="note">Limit</span><input type="text" value="10" style="width:64px">
+          <span class="note">Page</span><input type="text" value="1" style="width:64px">
+          <button class="btn" type="button">Search</button>
+        </div>
+        <p class="note" style="margin-top:12px">Current: tabs hide controls · saved search + Patient filters + Limit/Page · checkbox tree. All removed/replaced in v2 below.</p>
+      </div>
+      <div class="dialog-foot"><button class="btn" type="button">Import</button><button class="btn" type="button">Import and Close</button><button class="btn" type="button">Close</button></div>
+    </div>
+  </section>
+
+  <!-- ============ PROPOSED v2 ============ -->
+  <section id="view-proposed" aria-label="Proposed v2 layout">
+    <div class="dialog" id="dlg">
+      <div class="dialog-head">
+        <span class="title">DICOM Query / Retrieve</span>
+        <span class="crumb">PACS Search</span>
+        <span style="flex:1"></span>
+        <button class="btn" type="button" id="settingsBtn" title="DICOM Source settings">⚙ Settings · <span id="settingsSummary">PACS — Hospital Archive</span></button>
+      </div>
+      <div class="dialog-body">
+
+        <div class="section">
+          <div class="section-head"><h3>PACS Search</h3><span class="hint">DICOM Source moved to ⚙ Settings (top-right)</span></div>
+          <div class="row" style="margin-bottom:10px">
+            <div class="field">
+              <label>Modalities</label>
+              <div class="dd">
+                <button class="btn" type="button" id="modBtn" aria-haspopup="true" aria-expanded="false">All modalities ▾</button>
+                <div class="dd-menu hidden" id="modMenu" role="menu" aria-label="Modalities"></div>
+              </div>
+            </div>
+            <div class="field">
+              <label>Dates</label>
+              <div class="dd">
+                <button class="btn" type="button" id="dateBtn" aria-haspopup="true" aria-expanded="false">Any Date ▾</button>
+                <div class="dd-menu hidden" id="dateMenu" role="menu" aria-label="Date presets"></div>
+              </div>
+            </div>
+            <div class="field"><label>From</label><input type="date" id="fromDate" disabled></div>
+            <div class="field"><label>To</label><input type="date" id="toDate" disabled></div>
+            <span class="note" id="dateHint" style="align-self:center">Pick <b>Custom Date Range</b> to edit From–To</span>
+          </div>
+          <div class="search-hero">
+            <select aria-label="Search field"><option>Patient Name</option><option>Patient ID</option><option>Accession Number</option><option>Study Description</option><option>Study UID</option><option>Referring Physician</option><option>Performing Physician</option></select>
+            <div class="search-wrap"><input type="text" placeholder="Type to search — * matches many chars, ? matches one" aria-label="Search value"><button class="fuzzy" type="button" aria-pressed="false" title="Fuzzy name matching (Person Name fields only)">ƒ</button></div>
+          </div>
+          <div class="actionbar">
+            <span class="spinner" id="propSpinner" aria-hidden="true"></span>
+            <span class="warn" id="propWarn">⚠ Literal match — archive does not support fuzzy matching</span>
+            <span class="note" id="actionHint">Search queries the archive in ⚙ Settings</span>
+            <span class="spacer"></span>
+            <button class="btn primary" type="button" id="searchBtn">🔍 Search</button>
+          </div>
+        </div>
+
+        <div class="section" style="padding:0;overflow:hidden">
+          <div class="tablewrap study-scroll" id="studyScroll" style="border:0;border-radius:0">
+            <table aria-label="Studies">
+              <thead><tr>
+                <th class="sortable" data-key="exam"><button type="button">Date of Exam <span class="sort-mark"></span></button></th><th class="sortable" data-key="name"><button type="button">Name <span class="sort-mark"></span></button></th><th class="sortable" data-key="dob"><button type="button">Date of Birth <span class="sort-mark"></span></button></th><th class="sortable" data-key="id"><button type="button">ID <span class="sort-mark"></span></button></th><th class="sortable" data-key="acc"><button type="button">Accession No <span class="sort-mark"></span></button></th>
+                <th class="sortable" data-key="mod"><button type="button">Modality <span class="sort-mark"></span></button></th><th class="sortable" data-key="desc"><button type="button">Study Description <span class="sort-mark"></span></button></th><th class="sortable" data-key="ref"><button type="button">Referring Physician <span class="sort-mark"></span></button></th><th class="sortable" data-key="pacs"><button type="button">Source PACS <span class="sort-mark"></span></button></th>
+              </tr></thead>
+              <tbody id="studyBody"><tr><td colspan="9" class="empty" style="border:0">No results yet — press <b>Search</b>.</td></tr></tbody>
+            </table>
+          </div>
+          <div class="split-handle" id="splitHandle" role="separator" aria-orientation="horizontal" aria-label="Resize studies and series tables" tabindex="0" title="Drag to resize the studies and series panels"></div>
+          <div class="sep">Series of highlighted study · double-click a series to open it</div>
+          <div class="tablewrap" style="border:0;border-radius:0">
+            <table aria-label="Series">
+              <thead><tr><th>Series No</th><th>Modality</th><th>Series Description</th><th>Images</th><th>Series UID</th></tr></thead>
+              <tbody id="seriesBody"><tr><td colspan="5" class="empty" style="border:0">Highlight a study above to list its series.</td></tr></tbody>
+            </table>
+          </div>
+          <div class="statusbar"><span id="statusLeft">Ready</span><span class="right" id="statusRight">Highlight a study, then Import</span></div>
+        </div>
+      </div>
+      <div class="dialog-foot">
+        <span class="note" style="margin-right:auto;align-self:center">Double-click a patient name to demo Import and Close for that patient</span>
+        <button class="btn" type="button">? Help</button>
+        <button class="btn" type="button">Import</button>
+        <button class="btn" type="button">Import and Close</button>
+        <button class="btn" type="button">Close</button>
+      </div>
+
+      <!-- Settings popup -->
+      <div class="overlay" id="settingsOverlay" role="dialog" aria-modal="true" aria-label="DICOM Source settings">
+        <div class="popup">
+          <h4>⚙ DICOM Source</h4>
+          <div class="row" style="margin-bottom:10px">
+            <div class="field grow"><label>Archive</label><select id="setArchive"><option>PACS — Hospital Archive (192.168.1.10)</option><option>QIDO-RS — Imaging Server</option></select></div>
+            <div class="field"><label>Retrieve</label><select><option>C-MOVE</option><option>C-GET</option><option>WADO</option></select></div>
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            <div class="field grow"><label>Calling Node</label><select><option>WEASIS (default)</option><option>RADIANT</option></select></div>
+            <button class="btn" type="button">More Options</button>
+          </div>
+          <div class="row" style="margin-bottom:14px"><div class="field grow"><label>Charset</label><select><option>ISO_IR_192 (UTF-8)</option><option>ISO_IR 100</option></select></div></div>
+          <div style="display:flex;justify-content:flex-end;gap:8px">
+            <button class="btn" type="button" id="settingsCancel">Cancel</button>
+            <button class="btn primary" type="button" id="settingsOk">OK</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <b>Assumptions I made (tell me if wrong):</b>
+      ① Modalities dropdown keeps <b>multi-select checkboxes</b> (today’s behavior) — button shows “All” or e.g. “CT, MR”. Say the word if you want single-select instead.
+      ② “Last Weeks” → <b>Last Week</b> (standard preset). Presets auto-fill From–To and lock the boxes; only <b>Custom Date Range</b> unlocks them.
+      ③ <b>Clear</b> was removed together with saved search — easy to add back as a small button.
+      ④ Series table columns (Series No · Modality · Description · Images · UID) — you didn’t specify; adjust freely.
+      ⑤ Highlight = selection for Import (no checkboxes). Multi-select via Ctrl+click can be added later if wanted.
+    </div>
+  </section>
+
+  <h2>v2 mapping — what moved / removed / added</h2>
+  <table class="map">
+    <thead><tr><th>Current control</th><th>v2 location</th><th>Change</th></tr></thead>
+    <tbody>
+      <tr><td>Archive · Retrieve · Calling Node · Charset · More Options</td><td>⚙ <b>Settings</b> popup (top-right); button shows current Archive</td><td>Moved off main page</td></tr>
+      <tr><td>“Search Criteria” section</td><td><b>PACS Search</b> section</td><td>Renamed</td></tr>
+      <tr><td>Modalities dropdown (checkbox menu)</td><td>Modalities dropdown listing <b>all DICOM modalities</b> with checkboxes</td><td>Same multi-select, clearer dropdown</td></tr>
+      <tr><td>Dates dropdown (18 presets)</td><td>8 presets: Today · Yesterday · Last Week · Last 2 Weeks · Last Month · Last Year · Any Date · <b>Custom Date Range</b></td><td>Simplified; From–To enabled only for Custom</td></tr>
+      <tr><td>Tag dropdown + text box + fuzzy</td><td>Unchanged (hero row)</td><td>Kept — you liked it</td></tr>
+      <tr><td>Clear / Save / Delete + template combo</td><td>—</td><td><b>Removed</b> (saved search)</td></tr>
+      <tr><td>Patient filters button + Sex / Birth date</td><td>—</td><td><b>Removed</b></td></tr>
+      <tr><td>Limit + Page spinners</td><td>—</td><td><b>Removed</b></td></tr>
+      <tr><td>Checkbox tree (Patient → Study → Series)</td><td>Top <b>study table</b> (9 columns in your order) + lower <b>series table</b> for highlighted study</td><td>Replaced; no checkboxes</td></tr>
+      <tr><td>Search button + progress + warning</td><td>Action bar in PACS Search</td><td>Kept; Search stays primary</td></tr>
+    </tbody>
+  </table>
+
+  <div class="cols" style="margin-top:18px">
+    <div>
+      <h2 style="margin-top:0">Top table columns (your order)</h2>
+      <ul class="tight"><li>Date of Exam · Name · Date of Birth · ID · Accession No · Modality · Study Description · Referring Physician · Source PACS</li><li>One row per study. Click a row → highlighted → series load below.</li></ul>
+    </div>
+    <div>
+      <h2 style="margin-top:0">Next step (after approval)</h2>
+      <p class="sub">Implementation touches <b>only</b> <code>DicomQrView.java</code> + <code>RetrieveTreeModel</code> (table models instead of tree). Note: tables + highlight selection <b>are</b> behavior changes (vs. visual-only v1) — I’ll flag them in the PR. No new strings needed except possibly the 8 date presets (reuse existing keys where possible).</p>
+    </div>
+  </div>
+  <p class="sub"><b>Please reply:</b> approve v2, or tell me what to adjust.</p>
+
+  <footer>Mockup v2 from <code>DicomQrView.java</code> + your feedback. Sample studies are illustrative. No Java changed.</footer>
+</div>
+
+<script>
+  const wrap = document.getElementById('wrap');
+  function segWire(id, attr, fn){
+    const seg = document.getElementById(id);
+    seg.addEventListener('click', e=>{
+      const b = e.target.closest('button'); if(!b) return;
+      seg.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed', x===b ? 'true':'false'));
+      fn(b.dataset[attr]);
+    });
+  }
+  segWire('viewSeg','view', v=>{
+    document.getElementById('view-current').classList.toggle('hidden', v!=='current');
+    document.getElementById('view-proposed').classList.toggle('hidden', v!=='proposed');
+  });
+  segWire('themeSeg','themeBtn', t=>{ wrap.dataset.theme = t; });
+  document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{
+    document.querySelectorAll('[data-tab]').forEach(x=>x.setAttribute('aria-selected', x===b?'true':'false'));
+    document.getElementById('tab-source').classList.toggle('hidden', b.dataset.tab!=='source');
+    document.getElementById('tab-criteria').classList.toggle('hidden', b.dataset.tab!=='criteria');
+  }));
+  document.querySelectorAll('.fuzzy').forEach(b=>b.addEventListener('click',()=>{
+    b.setAttribute('aria-pressed', b.getAttribute('aria-pressed')!=='true');
+  }));
+
+  // --- Settings popup ---
+  const overlay = document.getElementById('settingsOverlay');
+  document.getElementById('settingsBtn').addEventListener('click', ()=>overlay.classList.add('on'));
+  document.getElementById('settingsCancel').addEventListener('click', ()=>overlay.classList.remove('on'));
+  document.getElementById('settingsOk').addEventListener('click', ()=>{
+    document.getElementById('settingsSummary').textContent =
+      document.getElementById('setArchive').value.split(' (')[0];
+    overlay.classList.remove('on');
+  });
+  overlay.addEventListener('click', e=>{ if(e.target===overlay) overlay.classList.remove('on'); });
+
+  // --- Modalities dropdown (all 70 from Modality enum, multi-select) ---
+  const MODS = ["ANN","AR","ASMT","AU","BDUS","BI","BMD","CFM","CR","CT","CTPROTOCOL","DMS","DG","DOC","DX","ECG","EEG","EMG","EOG","EPS","ES","FID","GM","HC","HD","IO","IOL","IVOCT","IVUS","KER","KO","LEN","LS","MG","MR","M3D","NM","OAM","OCT","OP","OPM","OPT","OPTBSV","OPTENF","OPV","OSS","OT","PA","PLAN","POS","PR","PT","PX","REG","RESP","RF","RG","RTDOSE","RTIMAGE","RTINTENT","RTPLAN","RTRAD","RTRECORD","RTSEGANN","RTSTRUCT","RWV","SEG","SM","SMR","SR","SRF","STAIN","TEXTUREMAP","TG","US","VA","XA","XAPROTOCOL","XC"];
+  const modBtn = document.getElementById('modBtn'), modMenu = document.getElementById('modMenu');
+  const checkedMods = new Set();
+  modMenu.innerHTML = '<label><input type="checkbox" id="modAll" checked> <b>All modalities</b></label><div class="sep"></div>' +
+    MODS.map(m=>`<label><input type="checkbox" class="modChk" value="${m}"> ${m}</label>`).join('');
+  function updateModBtn(){
+    if(checkedMods.size===0 || checkedMods.size===MODS.length) modBtn.textContent = 'All modalities ▾';
+    else modBtn.textContent = [...checkedMods].join(', ') + ' ▾';
+  }
+  modMenu.addEventListener('change', e=>{
+    if(e.target.id==='modAll'){
+      const on = e.target.checked;
+      modMenu.querySelectorAll('.modChk').forEach(c=>c.checked=on);
+      checkedMods.clear(); if(on) MODS.forEach(m=>checkedMods.add(m));
+    } else if(e.target.classList.contains('modChk')){
+      e.target.checked ? checkedMods.add(e.target.value) : checkedMods.delete(e.target.value);
+      document.getElementById('modAll').checked = checkedMods.size===MODS.length;
+    }
+    updateModBtn();
+  });
+  function toggleMenu(btn, menu){
+    const open = menu.classList.toggle('hidden') === false;
+    btn.setAttribute('aria-expanded', open);
+  }
+  modBtn.addEventListener('click', e=>{ e.stopPropagation(); toggleMenu(modBtn, modMenu); document.getElementById('dateMenu').classList.add('hidden'); });
+  modMenu.addEventListener('click', e=>e.stopPropagation());
+
+  // --- Dates dropdown (8 presets; Custom enables From-To) ---
+  const PRESETS = [
+    {id:'TODAY', label:'Today', from:'2026-12-13', to:'2026-12-13'},
+    {id:'YESTERDAY', label:'Yesterday', from:'2026-12-12', to:'2026-12-12'},
+    {id:'LAST_WEEK', label:'Last Week', from:'2026-12-06', to:'2026-12-13'},
+    {id:'LAST_2_WEEKS', label:'Last 2 Weeks', from:'2026-11-29', to:'2026-12-13'},
+    {id:'LAST_MONTH', label:'Last Month', from:'2026-11-13', to:'2026-12-13'},
+    {id:'LAST_YEAR', label:'Last Year', from:'2025-12-13', to:'2026-12-13'},
+    {id:'ANY', label:'Any Date', from:'', to:''},
+    {id:'CUSTOM', label:'Custom Date Range', from:'', to:''},
+  ];
+  const dateBtn = document.getElementById('dateBtn'), dateMenu = document.getElementById('dateMenu');
+  const fromEl = document.getElementById('fromDate'), toEl = document.getElementById('toDate'), hint = document.getElementById('dateHint');
+  dateMenu.innerHTML = PRESETS.map(p=>`<div class="dd-item" role="menuitemradio" data-id="${p.id}" aria-selected="${p.id==='ANY'}">${p.label}</div>`).join('');
+  dateBtn.addEventListener('click', e=>{ e.stopPropagation(); toggleMenu(dateBtn, dateMenu); modMenu.classList.add('hidden'); });
+  dateMenu.addEventListener('click', e=>{
+    const item = e.target.closest('.dd-item'); if(!item) return;
+    const p = PRESETS.find(x=>x.id===item.dataset.id);
+    dateBtn.textContent = p.label + ' ▾';
+    dateMenu.querySelectorAll('.dd-item').forEach(x=>x.setAttribute('aria-selected', x===item?'true':'false'));
+    fromEl.value = p.from; toEl.value = p.to;
+    const custom = p.id==='CUSTOM';
+    fromEl.disabled = !custom; toEl.disabled = !custom;
+    hint.innerHTML = custom ? 'Custom range — edit From–To freely' : 'Pick <b>Custom Date Range</b> to edit From–To';
+    dateMenu.classList.add('hidden'); dateBtn.setAttribute('aria-expanded','false');
+  });
+  document.addEventListener('click', ()=>{ modMenu.classList.add('hidden'); dateMenu.classList.add('hidden'); });
+
+  // --- Tables ---
+  const STUDIES = [
+    {exam:'2026-12-02', name:'MUSTERMANN^MAX', dob:'1980-04-15', id:'P-1001', acc:'ACC-2026-8812', mod:'CT', desc:'CT Chest', ref:'Dr. Weber', pacs:'Hospital Archive',
+     series:[{no:'1',mod:'CT',desc:'Scout',img:'12',uid:'1.2.3.4.1001.1'},{no:'2',mod:'CT',desc:'CT 1.0mm',img:'180',uid:'1.2.3.4.1001.2'},{no:'3',mod:'CT',desc:'CT 5.0mm',img:'120',uid:'1.2.3.4.1001.3'}]},
+    {exam:'2026-11-18', name:'MUSTERMANN^MAX', dob:'1980-04-15', id:'P-1001', acc:'ACC-2026-8701', mod:'CT', desc:'CT Abdomen', ref:'Dr. Weber', pacs:'Hospital Archive',
+     series:[{no:'1',mod:'CT',desc:'CT Portal',img:'150',uid:'1.2.3.4.1002.1'},{no:'2',mod:'CT',desc:'CT Arterial',img:'90',uid:'1.2.3.4.1002.2'}]},
+    {exam:'2026-11-30', name:'DUPONT^MARIE', dob:'1992-09-03', id:'P-2044', acc:'ACC-2026-8790', mod:'MR', desc:'MR Knee', ref:'Dr. Laurent', pacs:'Imaging Server',
+     series:[{no:'1',mod:'MR',desc:'SAG T1',img:'24',uid:'1.2.3.4.2001.1'},{no:'2',mod:'MR',desc:'SAG T2 FS',img:'24',uid:'1.2.3.4.2001.2'},{no:'3',mod:'MR',desc:'AX T2',img:'24',uid:'1.2.3.4.2001.3'},{no:'4',mod:'MR',desc:'COR PD',img:'24',uid:'1.2.3.4.2001.4'}]},
+    {exam:'2026-12-10', name:'ABEBE^Kebede', dob:'1975-01-22', id:'P-3107', acc:'ACC-2026-8905', mod:'CR', desc:'Chest X-Ray', ref:'Dr. Tadesse', pacs:'Hospital Archive',
+     series:[{no:'1',mod:'CR',desc:'PA Chest',img:'2',uid:'1.2.3.4.3001.1'}]},
+    {exam:'2026-12-05', name:'SMITH^JOHN', dob:'1968-06-30', id:'P-4150', acc:'ACC-2026-8844', mod:'US', desc:'Abdominal US', ref:'Dr. Carter', pacs:'Imaging Server',
+     series:[{no:'1',mod:'US',desc:'Liver',img:'45',uid:'1.2.3.4.4001.1'},{no:'2',mod:'US',desc:'Kidneys',img:'38',uid:'1.2.3.4.4001.2'}]},
+  ];
+  let selectedStudy = null;
+  let sortKey = 'exam', sortDirection = -1;
+  let toastTimer;
+  function showToast(message){
+    document.querySelector('.toast')?.remove(); clearTimeout(toastTimer);
+    const toast=document.createElement('div'); toast.className='toast'; toast.setAttribute('role','status'); toast.textContent=message;
+    document.body.appendChild(toast); toastTimer=setTimeout(()=>toast.remove(),5000);
+  }
+  function renderStudies(){
+    const body = document.getElementById('studyBody');
+    const ordered = [...STUDIES].sort((a,b)=>String(a[sortKey]).localeCompare(String(b[sortKey]), undefined, {numeric:true,sensitivity:'base'}) * sortDirection);
+    document.querySelectorAll('#studyScroll th.sortable').forEach(th=>{
+      const mark = th.querySelector('.sort-mark');
+      mark.textContent = th.dataset.key===sortKey ? (sortDirection===1?'▲':'▼') : '';
+      th.setAttribute('aria-sort', th.dataset.key===sortKey ? (sortDirection===1?'ascending':'descending') : 'none');
+    });
+    body.innerHTML = ordered.map(s=>`<tr data-id="${STUDIES.indexOf(s)}" class="${s===selectedStudy?'hl':''}">
+      <td>${s.exam}</td><td class="patient-name" title="Double-click to Import and Close for this patient"><b>${s.name}</b></td><td>${s.dob}</td><td>${s.id}</td><td>${s.acc}</td>
+      <td>${s.mod}</td><td>${s.desc}</td><td>${s.ref}</td><td>${s.pacs}</td></tr>`).join('');
+    body.querySelectorAll('tr').forEach(tr=>tr.addEventListener('click',()=>{
+      selectedStudy = STUDIES[+tr.dataset.id]; renderStudies(); renderSeries();
+      document.getElementById('statusLeft').textContent =
+        'Highlighted: ' + selectedStudy.name + ' — ' + selectedStudy.desc + ' (' + selectedStudy.exam + ')';
+    }));
+    body.querySelectorAll('.patient-name').forEach(cell=>cell.addEventListener('dblclick',e=>{
+      const row=e.currentTarget.closest('tr');
+      const patient=STUDIES[+row.dataset.id];
+      selectedStudy=patient; renderStudies(); renderSeries();
+      showToast('Import and Close requested for patient ' + patient.name + ' (all matching patient studies). Demo only — no DICOM transfer is performed.');
+    }));
+    document.getElementById('statusRight').textContent = STUDIES.length + ' studies found · highlight a study, then Import';
+  }
+  function renderSeries(){
+    const body = document.getElementById('seriesBody');
+    if(!selectedStudy){ body.innerHTML = '<tr><td colspan="5" class="empty" style="border:0">Highlight a study above to list its series.</td></tr>'; return; }
+    body.innerHTML = selectedStudy.series.map((s,i)=>`<tr data-series="${i}" title="Double-click to open this series"><td>${s.no}</td><td>${s.mod}</td><td>${s.desc}</td><td>${s.img}</td><td>${s.uid}</td></tr>`).join('');
+    body.querySelectorAll('tr').forEach(row=>row.addEventListener('dblclick',()=>{
+      const series=selectedStudy.series[+row.dataset.series];
+      showToast('Open series: ' + series.desc + ' — ' + selectedStudy.name + ' · ' + series.img + ' images. Demo only — no DICOM series is opened.');
+    }));
+  }
+  document.querySelectorAll('#studyScroll th.sortable').forEach(th=>th.addEventListener('click',()=>{
+    if(sortKey===th.dataset.key) sortDirection *= -1;
+    else { sortKey=th.dataset.key; sortDirection=1; }
+    renderStudies();
+  }));
+  // Drag the separator to redistribute vertical space between the study and series tables.
+  const splitHandle=document.getElementById('splitHandle'), studyScroll=document.getElementById('studyScroll');
+  let dragStartY=0, dragStartHeight=0, draggingSplit=false;
+  const splitSection=document.querySelector('#view-proposed .section[style*="padding:0"]');
+  splitHandle.addEventListener('pointerdown',e=>{
+    if(e.button!==0) return;
+    draggingSplit=true; dragStartY=e.clientY; dragStartHeight=studyScroll.getBoundingClientRect().height;
+    splitHandle.classList.add('dragging'); splitHandle.setPointerCapture(e.pointerId);
+    document.body.style.cursor='row-resize'; e.preventDefault();
+  });
+  // Listen on document as well as the handle so movement remains reliable if capture is interrupted.
+  document.addEventListener('pointermove',e=>{
+    if(!draggingSplit) return;
+    const maxHeight=Math.max(120,Math.min(window.innerHeight*.7,window.innerHeight-splitHandle.getBoundingClientRect().top-220));
+    studyScroll.style.height=Math.max(120,Math.min(maxHeight,dragStartHeight+e.clientY-dragStartY))+'px';
+    e.preventDefault();
+  },{passive:false});
+  function endSplitDrag(){draggingSplit=false; splitHandle.classList.remove('dragging'); document.body.style.cursor='';}
+  document.addEventListener('pointerup',endSplitDrag); document.addEventListener('pointercancel',endSplitDrag);
+  splitHandle.addEventListener('lostpointercapture',endSplitDrag);
+  splitHandle.addEventListener('keydown',e=>{
+    if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+      e.preventDefault(); studyScroll.style.height=Math.max(120,studyScroll.getBoundingClientRect().height+(e.key==='ArrowUp'?20:-20))+'px';
+    }
+  });
+
+  document.getElementById('searchBtn').addEventListener('click', ()=>{
+    const sp = document.getElementById('propSpinner'), warn = document.getElementById('propWarn');
+    sp.classList.add('on'); warn.classList.remove('on'); selectedStudy = null;
+    document.getElementById('statusLeft').textContent = 'Querying archive…';
+    document.getElementById('studyBody').innerHTML = '<tr><td colspan="9" class="empty" style="border:0">Querying…</td></tr>';
+    document.getElementById('seriesBody').innerHTML = '<tr><td colspan="5" class="empty" style="border:0">—</td></tr>';
+    setTimeout(()=>{ sp.classList.remove('on'); renderStudies(); renderSeries();
+      document.getElementById('statusLeft').textContent = 'Query finished';
+      if(document.querySelector('#view-proposed .fuzzy').getAttribute('aria-pressed')==='true') warn.classList.add('on');
+    }, 900);
+  });
+</script>
+</body>
+</html>
