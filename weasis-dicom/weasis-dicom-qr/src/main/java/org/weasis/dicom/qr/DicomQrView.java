@@ -15,8 +15,11 @@ import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.awt.BorderLayout;
 import java.awt.event.ActionListener;
 import java.awt.event.ItemEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.io.File;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -38,6 +41,12 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.swing.ComboBoxModel;
 import javax.swing.DefaultComboBoxModel;
+import javax.swing.JDialog;
+import javax.swing.JScrollPane;
+import javax.swing.JSplitPane;
+import javax.swing.JTable;
+import javax.swing.ListSelectionModel;
+import javax.swing.table.AbstractTableModel;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
 import javax.swing.JFormattedTextField;
@@ -47,7 +56,6 @@ import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JProgressBar;
 import javax.swing.JSpinner;
-import javax.swing.JTabbedPane;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
 import javax.swing.SwingUtilities;
@@ -75,6 +83,7 @@ import org.weasis.core.api.gui.util.GuiExecutor;
 import org.weasis.core.api.gui.util.GuiUtils;
 import org.weasis.core.api.gui.util.WinUtil;
 import org.weasis.core.api.media.data.MediaSeriesGroup;
+import org.weasis.core.api.media.data.MediaSeriesGroupNode;
 import org.weasis.core.api.media.data.Series;
 import org.weasis.core.api.media.data.TagUtil;
 import org.weasis.core.api.media.data.TagW;
@@ -132,7 +141,7 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
   private DicomWebNode retrieveNode;
 
   public enum Period {
-    ALL(Messages.getString("DicomQrView.all_dates"), () -> null),
+    ALL(Messages.getString("DicomQrView.any_date"), () -> null),
 
     TODAY(Messages.getString("DicomQrView.today"), Period::today),
 
@@ -178,7 +187,9 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
         Messages.getString("DicomQrView.last_6_m"), () -> today().minusMonths(6), Period::today),
 
     LAST_YEAR(
-        Messages.getString("DicomQrView.last_year"), () -> today().minusYears(1), Period::today);
+        Messages.getString("DicomQrView.last_year"), () -> today().minusYears(1), Period::today),
+
+    CUSTOM(Messages.getString("DicomQrView.custom_date_range"), () -> null);
 
     private final String displayName;
     private final Supplier<LocalDate> startSupplier;
@@ -240,6 +251,12 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
       new JToggleButton(ResourceUtil.getIcon(ActionIcon.FUZZY));
   private final JLabel searchWarning = new JLabel();
   private final RetrieveTree tree = new RetrieveTree();
+  private final StudyTableModel studyTableModel = new StudyTableModel();
+  private final SeriesTableModel seriesTableModel = new SeriesTableModel();
+  private final JTable studyTable = new JTable(studyTableModel);
+  private final JTable seriesTable = new JTable(seriesTableModel);
+  private MediaSeriesGroup selectedTableStudy;
+  private final JButton sourceSettingsButton = new JButton(Messages.getString("DicomQrView.settings"));
 
   private final JComboBox<TagW> comboTags =
       new JComboBox<>(
@@ -275,7 +292,10 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
         public void contentsChanged(ListDataEvent e) {
           super.contentsChanged(e);
           currentPeriod = getSelectedItem();
-          if (currentPeriod != null) {
+          boolean custom = currentPeriod == Period.CUSTOM;
+          startDatePicker.getEditor().setEnabled(custom);
+          endDatePicker.getEditor().setEnabled(custom);
+          if (currentPeriod != null && !custom) {
             startDatePicker.removeDateSelectionListener(dateChangeListener);
             endDatePicker.removeDateSelectionListener(dateChangeListener);
             startDatePicker.setSelectedDate(currentPeriod.getStart());
@@ -299,7 +319,12 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
           return menu;
         }
       };
-  private final DateSelectionListener dateChangeListener = a -> groupDate.setSelected(null);
+  private final DateSelectionListener dateChangeListener =
+      a -> {
+        if (currentPeriod != Period.CUSTOM) {
+          groupDate.setSelected(Period.CUSTOM);
+        }
+      };
   private final ActionListener destNodeListener = evt -> applySelectedArchive();
   private final ChangeListener queryListener = e -> dicomQuery();
   private final DatePicker startDatePicker = buildStudyDatePicker();
@@ -334,8 +359,7 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
 
   public DicomQrView() {
     super(Messages.getString("DicomQrView.title"));
-    int limit = StringUtil.getInt(getPersistence().getProperty(LAST_RETRIEVE_LIMIT), 10);
-    GuiUtils.setNumberModel(limitSpinner, limit, 0, 999, 5);
+    GuiUtils.setNumberModel(limitSpinner, 0, 0, 999, 5);
     GuiUtils.setNumberModel(pageSpinner, 1, 1, 99999, 1);
     SearchParameters.loadSearchParameters(templateComboBox);
     initGUI();
@@ -384,24 +408,72 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
 
   public void initGUI() {
     tree.setSeriesLoader(this::loadSeriesInTree);
-    JTabbedPane tabbedPane = new JTabbedPane();
-    tabbedPane.setBorder(GuiUtils.getEmptyBorder(5));
-    tabbedPane.putClientProperty(FlatClientProperties.TABBED_PANE_HAS_FULL_BORDER, true);
-    JPanel sourcePanel =
-        GuiUtils.getVerticalBoxLayoutPanel(
-            getArchivePanel(),
-            getCallingNodePanel(),
-            getCharsetPanel(),
-            GuiUtils.boxXLastElement(2));
-    sourcePanel.setBorder(GuiUtils.getEmptyBorder(ITEM_SEPARATOR));
-    tabbedPane.addTab(Messages.getString("dicom.source"), sourcePanel);
-    tabbedPane.addTab(Messages.getString("search.criteria"), getSearchPanel());
-    add(tabbedPane);
+    setLayout(new BorderLayout(GuiUtils.getScaleLength(ITEM_SEPARATOR), GuiUtils.getScaleLength(ITEM_SEPARATOR)));
+    JPanel top = new JPanel(new BorderLayout());
+    JPanel heading = new JPanel(new BorderLayout());
+    sourceSettingsButton.addActionListener(_ -> showSourceSettings());
+    heading.add(new JLabel(Messages.getString("DicomQrView.pacs_search")), BorderLayout.WEST);
+    heading.add(sourceSettingsButton, BorderLayout.EAST);
+    top.add(heading, BorderLayout.NORTH);
+    top.add(getSearchPanel(), BorderLayout.CENTER);
+    top.add(getCtrlSearchPanel(), BorderLayout.SOUTH);
 
-    add(GuiUtils.boxVerticalStrut(ITEM_SEPARATOR_LARGE));
-    add(getCtrlSearchPanel());
-    tree.setBorder(UIManager.getBorder("ScrollPane.border"));
-    add(tree);
+    studyTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+    studyTable.setAutoCreateRowSorter(true);
+    studyTable.setFillsViewportHeight(true);
+    seriesTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+    seriesTable.setFillsViewportHeight(true);
+    studyTable.getSelectionModel().addListSelectionListener(e -> {
+      if (!e.getValueIsAdjusting()) {
+        displaySelectedStudySeries();
+      }
+    });
+    studyTable.addMouseListener(new MouseAdapter() {
+      @Override
+      public void mouseClicked(MouseEvent e) {
+        int viewRow = studyTable.rowAtPoint(e.getPoint());
+        int viewColumn = studyTable.columnAtPoint(e.getPoint());
+        if (e.getClickCount() == 2 && viewRow >= 0 && viewColumn == 1) {
+          importPatientAndClose(studyTableModel.getStudy(studyTable.convertRowIndexToModel(viewRow)));
+        }
+      }
+    });
+    seriesTable.addMouseListener(new MouseAdapter() {
+      @Override
+      public void mouseClicked(MouseEvent e) {
+        if (e.getClickCount() == 2) {
+          openSelectedSeries();
+        }
+      }
+    });
+    JScrollPane studyScroll = new JScrollPane(studyTable);
+    JScrollPane seriesScroll = new JScrollPane(seriesTable);
+    JSplitPane results = new JSplitPane(JSplitPane.VERTICAL_SPLIT, studyScroll, seriesScroll);
+    results.setResizeWeight(0.62);
+    results.setContinuousLayout(true);
+    results.setOneTouchExpandable(true);
+    JPanel seriesPanel = new JPanel(new BorderLayout());
+    seriesPanel.add(new JLabel(Messages.getString("DicomQrView.series_of_study")), BorderLayout.NORTH);
+    seriesPanel.add(results, BorderLayout.CENTER);
+    JPanel content = new JPanel(new BorderLayout(GuiUtils.getScaleLength(ITEM_SEPARATOR), GuiUtils.getScaleLength(ITEM_SEPARATOR)));
+    content.add(top, BorderLayout.NORTH);
+    content.add(seriesPanel, BorderLayout.CENTER);
+    add(content, BorderLayout.CENTER);
+    setBorder(GuiUtils.getEmptyBorder(ITEM_SEPARATOR));
+  }
+
+  private void showSourceSettings() {
+    JDialog dialog = new JDialog(SwingUtilities.getWindowAncestor(this), Messages.getString("dicom.source"), java.awt.Dialog.ModalityType.APPLICATION_MODAL);
+    JPanel settings = GuiUtils.getVerticalBoxLayoutPanel(getArchivePanel(), getCallingNodePanel(), getCharsetPanel());
+    JButton done = new JButton(Messages.getString("close"));
+    done.addActionListener(_ -> dialog.dispose());
+    JPanel body = new JPanel(new BorderLayout());
+    body.add(settings, BorderLayout.CENTER);
+    body.add(done, BorderLayout.SOUTH);
+    dialog.setContentPane(body);
+    dialog.pack();
+    dialog.setLocationRelativeTo(this);
+    dialog.setVisible(true);
   }
 
   public JPanel getArchivePanel() {
@@ -450,32 +522,19 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
   }
 
   public JPanel getCtrlSearchPanel() {
-    JLabel labelLimit = new JLabel(Bundles.field(Messages.getString("limit")));
-    limitSpinner.setToolTipText(Messages.getString("no.limit"));
-
-    JLabel labelPage = new JLabel(Bundles.field(Messages.getString("page")));
-    pageSpinner.addChangeListener(queryListener);
     progressBar.setEnabled(false);
-
     JButton searchBtn = new JButton(Messages.getString("DicomQrView.search"));
     searchBtn.setToolTipText(Messages.getString("DicomQrView.tips_dcm_query"));
     searchBtn.addActionListener(e -> dicomQuery());
-
     return GuiUtils.getFlowLayoutPanel(
-        FlowLayout.LEADING,
+        FlowLayout.TRAILING,
         ITEM_SEPARATOR_SMALL,
         ITEM_SEPARATOR,
-        labelLimit,
-        limitSpinner,
-        GuiUtils.boxHorizontalStrut(BLOCK_SEPARATOR),
-        labelPage,
-        pageSpinner,
-        GuiUtils.boxHorizontalStrut(BLOCK_SEPARATOR),
         progressBar,
         GuiUtils.boxHorizontalStrut(BLOCK_SEPARATOR),
-        searchBtn,
+        searchWarning,
         GuiUtils.boxHorizontalStrut(BLOCK_SEPARATOR),
-        searchWarning);
+        searchBtn);
   }
 
   public JPanel getSearchPanel() {
@@ -485,25 +544,18 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     modButton.setToolTipText(Messages.getString("DicomQrView.select_mod"));
 
     Period[] listDate = {
-      Period.ALL,
       Period.TODAY,
       Period.YESTERDAY,
-      Period.BEFORE_YESTERDAY,
-      Period.CUR_WEEK,
-      Period.CUR_MONTH,
-      Period.CUR_YEAR,
-      Period.LAST_DAY,
-      Period.LAST_2_DAYS,
-      Period.LAST_3_DAYS,
       Period.LAST_WEEK,
       Period.LAST_2_WEEKS,
       Period.LAST_MONTH,
-      Period.LAST_3_MONTHS,
-      Period.LAST_6_MONTHS,
-      Period.LAST_YEAR
+      Period.LAST_YEAR,
+      Period.ALL,
+      Period.CUSTOM
     };
     ComboBoxModel<Period> dataModel = new DefaultComboBoxModel<>(listDate);
     groupDate.setModel(dataModel);
+    groupDate.setSelected(Period.ALL);
 
     JLabel labelFrom = new JLabel(Messages.getString("DicomQrView.from"));
     JLabel labelTo = new JLabel(Messages.getString("DicomQrView.to"));
@@ -622,9 +674,7 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
             addButton,
             deleteButton,
             templateComboBox);
-    JPanel searchPanel =
-        GuiUtils.getVerticalBoxLayoutPanel(
-            modalityAndDatePanel, textSearchPanel, patientPanel, templatePanel);
+    JPanel searchPanel = GuiUtils.getVerticalBoxLayoutPanel(modalityAndDatePanel, textSearchPanel);
     searchPanel.setBorder(GuiUtils.getEmptyBorder(ITEM_SEPARATOR));
     return searchPanel;
   }
@@ -646,10 +696,6 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     c.weightx = 1.0;
     c.fill = GridBagConstraints.HORIZONTAL;
     panel.add(tfSearch, c);
-    c.weightx = 0.0;
-    c.fill = GridBagConstraints.NONE;
-    c.insets = new Insets(vGap, hGap + GuiUtils.getScaleLength(ITEM_SEPARATOR), vGap, hGap);
-    panel.add(patientButton, c);
     return panel;
   }
 
@@ -1057,6 +1103,7 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
                       tree.setRetrieveTreeModel(new RetrieveTreeModel(rsquery.getDicomModel()));
                       tree.revalidate();
                       tree.repaint();
+                      refreshStudyTable();
                       List<HttpWarning> warnings = rsquery.getWarnings();
                       showSearchWarning(fuzzy && isFuzzyRejected(warnings), warnings);
                     });
@@ -1100,6 +1147,7 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     tree.setRetrieveTreeModel(new RetrieveTreeModel(dicomModel));
     tree.revalidate();
     tree.repaint();
+    refreshStudyTable();
   }
 
   protected void initialize(boolean firstTime) {
@@ -1422,24 +1470,256 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     return list;
   }
 
-  @Override
-  public void importDICOM(DicomModel explorerDcmModel, JProgressBar info) {
-    RetrieveSelection selection = getSelection(tree.getCheckboxTree().getCheckingPaths());
-    if (!selection.isEmpty()) {
-      Object selectedItem = getComboDestinationNode().getSelectedItem();
-      if (selectedItem instanceof DicomWebNode webNode && webNode.getWebType() == WebType.QIDORS) {
-        List<AbstractDicomNode> webNodes =
-            AbstractDicomNode.loadDicomNodes(
-                AbstractDicomNode.Type.WEB, AbstractDicomNode.UsageType.RETRIEVE, WebType.WADORS);
-        String host = RetrieveTask.getHostname(((DicomWebNode) selectedItem).getUrl().getHost());
-        String m1 = Messages.getString("DicomQrView.no.url.matches.with.the.qido");
-        DicomWebNode wnode = RetrieveTask.getWadoUrl(this, host, webNodes, m1);
-        if (wnode != null) {
-          this.retrieveNode = wnode;
+  private record StudyRow(MediaSeriesGroup patient, MediaSeriesGroup study) {}
+
+  private record SeriesRow(MediaSeriesGroup study, Series<?> series) {}
+
+  private final class StudyTableModel extends AbstractTableModel {
+    private final List<StudyRow> rows = new ArrayList<>();
+    private final String[] columns = {
+      Messages.getString("DicomQrView.column_exam_date"),
+      Messages.getString("DicomQrView.column_patient_name"),
+      Messages.getString("DicomQrView.column_birth_date"),
+      Messages.getString("DicomQrView.column_patient_id"),
+      Messages.getString("DicomQrView.column_accession"),
+      Messages.getString("DicomQrView.column_modality"),
+      Messages.getString("DicomQrView.column_study_description"),
+      Messages.getString("DicomQrView.column_referring_physician"),
+      Messages.getString("DicomQrView.column_source_pacs")
+    };
+
+    @Override
+    public int getRowCount() {
+      return rows.size();
+    }
+
+    @Override
+    public int getColumnCount() {
+      return columns.length;
+    }
+
+    @Override
+    public String getColumnName(int column) {
+      return columns[column];
+    }
+
+    @Override
+    public Object getValueAt(int rowIndex, int columnIndex) {
+      StudyRow row = rows.get(rowIndex);
+      return switch (columnIndex) {
+        case 0 -> formatDicomDate(studyValue(row.study(), Tag.StudyDate));
+        case 1 -> patientValue(row.patient(), Tag.PatientName);
+        case 2 -> formatDicomDate(patientValue(row.patient(), Tag.PatientBirthDate));
+        case 3 -> patientValue(row.patient(), Tag.PatientID);
+        case 4 -> studyValue(row.study(), Tag.AccessionNumber);
+        case 5 -> studyValue(row.study(), Tag.ModalitiesInStudy);
+        case 6 -> studyValue(row.study(), Tag.StudyDescription);
+        case 7 -> studyValue(row.study(), Tag.ReferringPhysicianName);
+        case 8 -> String.valueOf(comboDestinationNode.getSelectedItem());
+        default -> "";
+      };
+    }
+
+    private StudyRow getStudy(int row) {
+      return rows.get(row);
+    }
+
+    private void setRows(List<StudyRow> values) {
+      rows.clear();
+      rows.addAll(values);
+      fireTableDataChanged();
+    }
+  }
+
+  private final class SeriesTableModel extends AbstractTableModel {
+    private final List<SeriesRow> rows = new ArrayList<>();
+    private final String[] columns = {
+      Messages.getString("DicomQrView.column_series_no"),
+      Messages.getString("DicomQrView.column_modality"),
+      Messages.getString("DicomQrView.column_series_description"),
+      Messages.getString("DicomQrView.column_images"),
+      Messages.getString("DicomQrView.column_series_uid")
+    };
+
+    @Override
+    public int getRowCount() {
+      return rows.size();
+    }
+
+    @Override
+    public int getColumnCount() {
+      return columns.length;
+    }
+
+    @Override
+    public String getColumnName(int column) {
+      return columns[column];
+    }
+
+    @Override
+    public Object getValueAt(int rowIndex, int columnIndex) {
+      SeriesRow row = rows.get(rowIndex);
+      return switch (columnIndex) {
+        case 0 -> seriesValue(row.series(), Tag.SeriesNumber);
+        case 1 -> seriesValue(row.series(), Tag.Modality);
+        case 2 -> seriesValue(row.series(), Tag.SeriesDescription);
+        case 3 -> seriesValue(row.series(), Tag.NumberOfSeriesRelatedInstances);
+        case 4 -> seriesValue(row.series(), Tag.SeriesInstanceUID);
+        default -> "";
+      };
+    }
+
+    private SeriesRow getSeries(int row) {
+      return rows.get(row);
+    }
+
+    private void setRows(MediaSeriesGroup study, List<Series<?>> values) {
+      rows.clear();
+      values.forEach(series -> rows.add(new SeriesRow(study, series)));
+      fireTableDataChanged();
+    }
+  }
+
+  private static String patientValue(MediaSeriesGroup group, int tag) {
+    return group == null ? "" : Objects.toString(TagD.getTagValue(group, tag), "");
+  }
+
+  private static String studyValue(MediaSeriesGroup group, int tag) {
+    return group == null ? "" : Objects.toString(TagD.getTagValue(group, tag), "");
+  }
+
+  private static String seriesValue(Series<?> group, int tag) {
+    return group == null ? "" : Objects.toString(TagD.getTagValue(group, tag), "");
+  }
+
+  private static String formatDicomDate(String value) {
+    if (value != null && value.length() == 8 && value.chars().allMatch(Character::isDigit)) {
+      return value.substring(0, 4) + "-" + value.substring(4, 6) + "-" + value.substring(6);
+    }
+    return value;
+  }
+
+  private void refreshStudyTable() {
+    DicomModel model = getDicomModel();
+    List<StudyRow> rows = new ArrayList<>();
+    for (MediaSeriesGroup patient : model.getChildren(MediaSeriesGroupNode.rootNode)) {
+      for (MediaSeriesGroup study : model.getChildren(patient)) {
+        rows.add(new StudyRow(patient, study));
+      }
+    }
+    selectedTableStudy = null;
+    seriesTableModel.setRows(null, List.of());
+    studyTableModel.setRows(rows);
+  }
+
+  private void displaySelectedStudySeries() {
+    int selected = studyTable.getSelectedRow();
+    if (selected < 0) {
+      selectedTableStudy = null;
+      seriesTableModel.setRows(null, List.of());
+      return;
+    }
+    StudyRow row = studyTableModel.getStudy(studyTable.convertRowIndexToModel(selected));
+    selectedTableStudy = row.study();
+    seriesTable.clearSelection();
+    seriesTableModel.setRows(null, List.of());
+    String studyUid = TagD.getTagValue(row.study(), Tag.StudyInstanceUID, String.class);
+    Object archive = comboDestinationNode.getSelectedItem();
+    executor.execute(
+        () -> {
+          List<Attributes> datasets = querySeries(archive, studyUid);
+          GuiExecutor.execute(
+              () -> {
+                if (selectedTableStudy != row.study() || datasets == null) {
+                  return;
+                }
+                seriesTableModel.setRows(
+                    row.study(), buildQuerySeries(getDicomModel(), row.study(), datasets));
+              });
+        });
+  }
+
+  private RetrieveSelection selectionForCurrentRows() {
+    RetrieveSelection selection = new RetrieveSelection();
+    int studyIndex = studyTable.getSelectedRow();
+    if (studyIndex < 0) {
+      return selection;
+    }
+    StudyRow study = studyTableModel.getStudy(studyTable.convertRowIndexToModel(studyIndex));
+    int seriesIndex = seriesTable.getSelectedRow();
+    String studyUid = TagD.getTagValue(study.study(), Tag.StudyInstanceUID, String.class);
+    if (!StringUtil.hasText(studyUid)) {
+      return selection;
+    }
+    if (seriesIndex < 0) {
+      selection.addStudy(studyUid);
+    } else {
+      SeriesRow series = seriesTableModel.getSeries(seriesTable.convertRowIndexToModel(seriesIndex));
+      String seriesUid = TagD.getTagValue(series.series(), Tag.SeriesInstanceUID, String.class);
+      if (StringUtil.hasText(seriesUid)) {
+        selection.addSeries(studyUid, seriesUid);
+      }
+    }
+    return selection;
+  }
+
+  private void importPatientAndClose(StudyRow selected) {
+    RetrieveSelection selection = new RetrieveSelection();
+    for (int i = 0; i < studyTableModel.getRowCount(); i++) {
+      StudyRow row = studyTableModel.getStudy(i);
+      if (row.patient() == selected.patient()) {
+        String uid = TagD.getTagValue(row.study(), Tag.StudyInstanceUID, String.class);
+        if (StringUtil.hasText(uid)) {
+          selection.addStudy(uid);
         }
       }
-      executor.execute(new RetrieveTask(selection, explorerDcmModel, this));
     }
+    DicomModel explorerModel = getExplorerDicomModel();
+    if (selection.isEmpty() || explorerModel == null) {
+      return;
+    }
+    runRetrieve(selection, explorerModel);
+    java.awt.Window dialog = SwingUtilities.getWindowAncestor(this);
+    if (dialog != null) {
+      dialog.dispose();
+    }
+  }
+
+  private void openSelectedSeries() {
+    int studyIndex = studyTable.getSelectedRow();
+    int seriesIndex = seriesTable.getSelectedRow();
+    if (studyIndex >= 0 && seriesIndex >= 0) {
+      runRetrieve(selectionForCurrentRows(), getExplorerDicomModel());
+    }
+  }
+
+  private DicomModel getExplorerDicomModel() {
+    DataExplorerView view = GuiUtils.getUICore().getExplorerPlugin(DicomExplorer.NAME);
+    return view != null && view.getDataExplorerModel() instanceof DicomModel model ? model : null;
+  }
+
+  private void runRetrieve(RetrieveSelection selection, DicomModel explorerModel) {
+    if (selection.isEmpty() || explorerModel == null) {
+      return;
+    }
+    Object selectedItem = comboDestinationNode.getSelectedItem();
+    if (selectedItem instanceof DicomWebNode webNode && webNode.getWebType() == WebType.QIDORS) {
+      List<AbstractDicomNode> webNodes =
+          AbstractDicomNode.loadDicomNodes(
+              AbstractDicomNode.Type.WEB, AbstractDicomNode.UsageType.RETRIEVE, WebType.WADORS);
+      String host = RetrieveTask.getHostname(webNode.getUrl().getHost());
+      String message = Messages.getString("DicomQrView.no.url.matches.with.the.qido");
+      DicomWebNode wnode = RetrieveTask.getWadoUrl(this, host, webNodes, message);
+      if (wnode != null) {
+        retrieveNode = wnode;
+      }
+    }
+    executor.execute(new RetrieveTask(selection, explorerModel, this));
+  }
+
+  @Override
+  public void importDICOM(DicomModel explorerDcmModel, JProgressBar info) {
+    runRetrieve(selectionForCurrentRows(), explorerDcmModel);
   }
 
   public JComboBox<AbstractDicomNode> getComboDestinationNode() {
