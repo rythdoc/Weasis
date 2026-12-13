@@ -34,6 +34,7 @@ import org.weasis.core.api.media.data.MediaSeriesGroup;
 import org.weasis.core.api.media.data.MediaSeriesGroupNode;
 import org.weasis.core.api.media.data.TagW;
 import org.weasis.core.api.net.URLParameters;
+import org.weasis.core.api.net.auth.AuthMethod;
 import org.weasis.core.ui.tp.raven.spinner.SpinnerProgress;
 import org.weasis.core.util.StringUtil;
 import org.weasis.dicom.codec.DicomSeries;
@@ -69,16 +70,38 @@ public class RetrieveTask extends ExplorerTask<ExplorerTask<Boolean, String>, St
   private final RetrieveSelection selection;
   private final DicomModel explorerDcmModel;
   private final DicomQrView dicomQrView;
+  private final AbstractDicomNode retrieveSource;
+  private final DicomWebNode webRetrieveNode;
+  private final AuthMethod sourceAuthMethod;
   protected final PluginOpeningStrategy openingStrategy;
 
   private final AtomicBoolean cancelRequested = new AtomicBoolean();
 
   public RetrieveTask(
       RetrieveSelection selection, DicomModel explorerDcmModel, DicomQrView dicomQrView) {
+    this(
+        selection,
+        explorerDcmModel,
+        dicomQrView,
+        (AbstractDicomNode) dicomQrView.getComboDestinationNode().getSelectedItem(),
+        dicomQrView.getRetrieveNode(),
+        dicomQrView.getAuthMethod());
+  }
+
+  public RetrieveTask(
+      RetrieveSelection selection,
+      DicomModel explorerDcmModel,
+      DicomQrView dicomQrView,
+      AbstractDicomNode retrieveSource,
+      DicomWebNode webRetrieveNode,
+      AuthMethod sourceAuthMethod) {
     super(AbstractDicomNode.UsageType.RETRIEVE.toString(), false);
     this.selection = selection;
     this.explorerDcmModel = explorerDcmModel;
     this.dicomQrView = dicomQrView;
+    this.retrieveSource = retrieveSource;
+    this.webRetrieveNode = webRetrieveNode;
+    this.sourceAuthMethod = sourceAuthMethod;
     this.openingStrategy = new PluginOpeningStrategy(DownloadManager.getOpeningViewer());
   }
 
@@ -90,7 +113,7 @@ public class RetrieveTask extends ExplorerTask<ExplorerTask<Boolean, String>, St
 
     String errorMessage = null;
 
-    Object selectedItem = dicomQrView.getComboDestinationNode().getSelectedItem();
+    Object selectedItem = retrieveSource;
     if (selectedItem instanceof final DefaultDicomNode node) {
       DefaultDicomNode callingNode =
           (DefaultDicomNode) dicomQrView.getComboCallingNode().getSelectedItem();
@@ -455,7 +478,7 @@ public class RetrieveTask extends ExplorerTask<ExplorerTask<Boolean, String>, St
     if (dicomModel == null) {
       return;
     }
-    DicomWebNode retrieveNode = dicomQrView.getRetrieveNode();
+    DicomWebNode retrieveNode = webRetrieveNode;
 
     String baseUrl = retrieveNode.getUrl().toString();
     Properties props = new Properties();
@@ -488,8 +511,7 @@ public class RetrieveTask extends ExplorerTask<ExplorerTask<Boolean, String>, St
 
       try {
         LOGGER.debug(RsQueryResult.QIDO_REQUEST, url);
-        List<Attributes> series =
-            RsQueryResult.parseJSON(url, dicomQrView.getAuthMethod(), queryParameters);
+        List<Attributes> series = RsQueryResult.parseJSON(url, sourceAuthMethod, queryParameters);
         for (Attributes seriesDataset : series) {
           if (!selection.contains(
               studyInstanceUID, seriesDataset.getString(Tag.SeriesInstanceUID))) {
@@ -604,7 +626,7 @@ public class RetrieveTask extends ExplorerTask<ExplorerTask<Boolean, String>, St
           new LoadSeries(
               dicomSeries,
               explorerDcmModel,
-              dicomQrView.getAuthMethod(),
+              sourceAuthMethod,
               getConcurrentDownloadsInSeries(),
               true,
               startDownloading);

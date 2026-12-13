@@ -10,12 +10,12 @@
 package org.weasis.dicom.qr;
 
 import com.formdev.flatlaf.FlatClientProperties;
+import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
-import java.awt.BorderLayout;
 import java.awt.event.ActionListener;
 import java.awt.event.ItemEvent;
 import java.awt.event.MouseAdapter;
@@ -29,42 +29,53 @@ import java.time.temporal.WeekFields;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Locale.Category;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.swing.ComboBoxModel;
 import javax.swing.DefaultComboBoxModel;
-import javax.swing.JDialog;
-import javax.swing.JScrollPane;
-import javax.swing.JSplitPane;
-import javax.swing.JTable;
-import javax.swing.ListSelectionModel;
-import javax.swing.table.AbstractTableModel;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JDialog;
 import javax.swing.JFormattedTextField;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
 import javax.swing.JProgressBar;
+import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
+import javax.swing.JSplitPane;
+import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
+import javax.swing.ListSelectionModel;
 import javax.swing.SwingUtilities;
-import javax.swing.UIManager;
 import javax.swing.event.ChangeListener;
 import javax.swing.event.ListDataEvent;
+import javax.swing.table.AbstractTableModel;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.TreePath;
 import org.dcm4che3.data.Attributes;
+import org.dcm4che3.data.Level;
 import org.dcm4che3.data.Tag;
 import org.dcm4che3.img.util.DicomObjectUtil;
 import org.dcm4che3.net.QueryOption;
@@ -256,7 +267,8 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
   private final JTable studyTable = new JTable(studyTableModel);
   private final JTable seriesTable = new JTable(seriesTableModel);
   private MediaSeriesGroup selectedTableStudy;
-  private final JButton sourceSettingsButton = new JButton(Messages.getString("DicomQrView.settings"));
+  private final JButton sourceSettingsButton =
+      new JButton(Messages.getString("DicomQrView.settings"));
 
   private final JComboBox<TagW> comboTags =
       new JComboBox<>(
@@ -346,6 +358,11 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
   private final JComboBox<CharsetEncoding> comboCharset = new JComboBox<>(CharsetEncoding.values());
   private final DicomListener dicomListener;
   private final ExecutorService executor = ThreadUtil.newFixedThreadPool(3, "DicomQueryRetrieve");
+  private final ExecutorService queryExecutor =
+      ThreadUtil.newCachedThreadPool("DicomMultiPacsQuery");
+  private final AtomicInteger searchGeneration = new AtomicInteger();
+  private final List<Future<?>> queryFutures = Collections.synchronizedList(new ArrayList<>());
+  private Map<String, QuerySource> studySources = new HashMap<>();
   private final JSpinner limitSpinner = new JSpinner();
   private final JSpinner pageSpinner = new JSpinner();
   private QueryProcess process;
@@ -408,11 +425,15 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
 
   public void initGUI() {
     tree.setSeriesLoader(this::loadSeriesInTree);
-    setLayout(new BorderLayout(GuiUtils.getScaleLength(ITEM_SEPARATOR), GuiUtils.getScaleLength(ITEM_SEPARATOR)));
+    setLayout(
+        new BorderLayout(
+            GuiUtils.getScaleLength(ITEM_SEPARATOR), GuiUtils.getScaleLength(ITEM_SEPARATOR)));
     JPanel top = new JPanel(new BorderLayout());
     JPanel heading = new JPanel(new BorderLayout());
     sourceSettingsButton.addActionListener(_ -> showSourceSettings());
     heading.add(new JLabel(Messages.getString("DicomQrView.pacs_search")), BorderLayout.WEST);
+    heading.add(
+        new JLabel(Messages.getString("DicomQrView.parallel_search_hint")), BorderLayout.CENTER);
     heading.add(sourceSettingsButton, BorderLayout.EAST);
     top.add(heading, BorderLayout.NORTH);
     top.add(getSearchPanel(), BorderLayout.CENTER);
@@ -423,29 +444,35 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     studyTable.setFillsViewportHeight(true);
     seriesTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
     seriesTable.setFillsViewportHeight(true);
-    studyTable.getSelectionModel().addListSelectionListener(e -> {
-      if (!e.getValueIsAdjusting()) {
-        displaySelectedStudySeries();
-      }
-    });
-    studyTable.addMouseListener(new MouseAdapter() {
-      @Override
-      public void mouseClicked(MouseEvent e) {
-        int viewRow = studyTable.rowAtPoint(e.getPoint());
-        int viewColumn = studyTable.columnAtPoint(e.getPoint());
-        if (e.getClickCount() == 2 && viewRow >= 0 && viewColumn == 1) {
-          importPatientAndClose(studyTableModel.getStudy(studyTable.convertRowIndexToModel(viewRow)));
-        }
-      }
-    });
-    seriesTable.addMouseListener(new MouseAdapter() {
-      @Override
-      public void mouseClicked(MouseEvent e) {
-        if (e.getClickCount() == 2) {
-          openSelectedSeries();
-        }
-      }
-    });
+    studyTable
+        .getSelectionModel()
+        .addListSelectionListener(
+            e -> {
+              if (!e.getValueIsAdjusting()) {
+                displaySelectedStudySeries();
+              }
+            });
+    studyTable.addMouseListener(
+        new MouseAdapter() {
+          @Override
+          public void mouseClicked(MouseEvent e) {
+            int viewRow = studyTable.rowAtPoint(e.getPoint());
+            int viewColumn = studyTable.columnAtPoint(e.getPoint());
+            if (e.getClickCount() == 2 && viewRow >= 0 && viewColumn == 1) {
+              importPatientAndClose(
+                  studyTableModel.getStudy(studyTable.convertRowIndexToModel(viewRow)));
+            }
+          }
+        });
+    seriesTable.addMouseListener(
+        new MouseAdapter() {
+          @Override
+          public void mouseClicked(MouseEvent e) {
+            if (e.getClickCount() == 2) {
+              openSelectedSeries();
+            }
+          }
+        });
     JScrollPane studyScroll = new JScrollPane(studyTable);
     JScrollPane seriesScroll = new JScrollPane(seriesTable);
     JSplitPane results = new JSplitPane(JSplitPane.VERTICAL_SPLIT, studyScroll, seriesScroll);
@@ -453,9 +480,13 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     results.setContinuousLayout(true);
     results.setOneTouchExpandable(true);
     JPanel seriesPanel = new JPanel(new BorderLayout());
-    seriesPanel.add(new JLabel(Messages.getString("DicomQrView.series_of_study")), BorderLayout.NORTH);
+    seriesPanel.add(
+        new JLabel(Messages.getString("DicomQrView.series_of_study")), BorderLayout.NORTH);
     seriesPanel.add(results, BorderLayout.CENTER);
-    JPanel content = new JPanel(new BorderLayout(GuiUtils.getScaleLength(ITEM_SEPARATOR), GuiUtils.getScaleLength(ITEM_SEPARATOR)));
+    JPanel content =
+        new JPanel(
+            new BorderLayout(
+                GuiUtils.getScaleLength(ITEM_SEPARATOR), GuiUtils.getScaleLength(ITEM_SEPARATOR)));
     content.add(top, BorderLayout.NORTH);
     content.add(seriesPanel, BorderLayout.CENTER);
     add(content, BorderLayout.CENTER);
@@ -463,8 +494,14 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
   }
 
   private void showSourceSettings() {
-    JDialog dialog = new JDialog(SwingUtilities.getWindowAncestor(this), Messages.getString("dicom.source"), java.awt.Dialog.ModalityType.APPLICATION_MODAL);
-    JPanel settings = GuiUtils.getVerticalBoxLayoutPanel(getArchivePanel(), getCallingNodePanel(), getCharsetPanel());
+    JDialog dialog =
+        new JDialog(
+            SwingUtilities.getWindowAncestor(this),
+            Messages.getString("dicom.source"),
+            java.awt.Dialog.ModalityType.APPLICATION_MODAL);
+    JPanel settings =
+        GuiUtils.getVerticalBoxLayoutPanel(
+            getArchivePanel(), getCallingNodePanel(), getCharsetPanel());
     JButton done = new JButton(Messages.getString("close"));
     done.addActionListener(_ -> dialog.dispose());
     JPanel body = new JPanel(new BorderLayout());
@@ -581,12 +618,12 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
 
     String buf =
         """
-      <html>
-        %s<br>
-        &nbsp&nbsp&nbsp%s<br>
-        &nbsp&nbsp&nbsp%s
-      </html>
-      """
+        <html>
+          %s<br>
+          &nbsp&nbsp&nbsp%s<br>
+          &nbsp&nbsp&nbsp%s
+        </html>
+        """
             .formatted(
                 Messages.getString("DicomQrView.tips_wildcard"),
                 Messages.getString("DicomQrView.tips_star"),
@@ -957,11 +994,9 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
   private void dicomQuery() {
     stopCurrentProcess();
     showSearchWarning(false, List.of());
-    boolean fuzzy = isFuzzyMatching();
     SearchParameters searchParams = buildCurrentSearchParameters("custom"); // NON-NLS
-    List<DicomParam> p = searchParams.getParameters();
-
-    if ((Integer) limitSpinner.getValue() < 1 && isEmptyQuery(p)) {
+    List<DicomParam> queryParams = searchParams.getParameters();
+    if ((Integer) limitSpinner.getValue() < 1 && isEmptyQuery(queryParams)) {
       String message = Messages.getString("DicomQrView.msg_empty_query");
       int response =
           JOptionPane.showOptionDialog(
@@ -978,36 +1013,170 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
       }
     }
 
-    AtomicBoolean running = new AtomicBoolean(true);
+    boolean fuzzy = isFuzzyMatching();
+    Attributes clientKeys = RsQuery.clientSideMatchingKeys(queryParams);
+    List<QuerySource> sources = getQuerySources();
+    if (sources.isEmpty()) {
+      JOptionPane.showMessageDialog(
+          WinUtil.getValidComponent(this),
+          Messages.getString("DicomQrView.no_pacs_configured"),
+          getTitle(),
+          JOptionPane.WARNING_MESSAGE);
+      return;
+    }
 
-    AbstractDicomNode selectedItem = (AbstractDicomNode) comboDestinationNode.getSelectedItem();
-    if (selectedItem instanceof final DefaultDicomNode node) {
-      CharsetEncoding encoding = (CharsetEncoding) comboCharset.getSelectedItem();
-      if (encoding == null) {
-        encoding = CharsetEncoding.ISO_IR_192;
+    int generation = searchGeneration.get();
+    CharsetEncoding encoding = (CharsetEncoding) comboCharset.getSelectedItem();
+    if (encoding == null) {
+      encoding = CharsetEncoding.ISO_IR_192;
+    }
+    DefaultDicomNode callingNode = (DefaultDicomNode) comboCallingNode.getSelectedItem();
+    progressBar.setEnabled(true);
+    progressBar.setIndeterminate(true);
+    searchWarning.setText("");
+    CharsetEncoding queryEncoding = encoding;
+    queryExecutor.execute(
+        () ->
+            searchArchives(
+                sources, queryParams, clientKeys, fuzzy, queryEncoding, callingNode, generation));
+  }
+
+  private List<QuerySource> getQuerySources() {
+    List<QuerySource> sources = new ArrayList<>();
+    ComboBoxModel<AbstractDicomNode> model = comboDestinationNode.getModel();
+    for (int i = 0; i < model.getSize(); i++) {
+      AbstractDicomNode node = model.getElementAt(i);
+      if (node instanceof DicomWebNode webNode && webNode.getWebType() == WebType.QIDORS) {
+        AuthMethod method = AuthenticationPersistence.getAuthMethod(webNode.getAuthMethodUid());
+        if (!OAuth2ServiceFactory.NO_AUTH.equals(method)) {
+          if (method == null) {
+            continue;
+          }
+          String oldCode = method.getCode();
+          if (method.getToken() == null) {
+            continue;
+          }
+          if (!Objects.equals(oldCode, method.getCode())) {
+            AuthenticationPersistence.saveMethod();
+          }
+        }
+        sources.add(new QuerySource(node, method));
+      } else if (node instanceof DefaultDicomNode) {
+        sources.add(new QuerySource(node, null));
       }
-      p.add(new DicomParam(Tag.SpecificCharacterSet, encoding.getLabel()));
+    }
+    return sources;
+  }
 
-      DefaultDicomNode callingNode = (DefaultDicomNode) comboCallingNode.getSelectedItem();
+  private void searchArchives(
+      List<QuerySource> sources,
+      List<DicomParam> queryParams,
+      Attributes clientKeys,
+      boolean fuzzy,
+      CharsetEncoding encoding,
+      DefaultDicomNode callingNode,
+      int generation) {
+    if (generation != searchGeneration.get()) {
+      return;
+    }
+    CompletionService<QueryOutcome> completion = new ExecutorCompletionService<>(queryExecutor);
+    for (QuerySource source : sources) {
+      if (generation != searchGeneration.get()) {
+        return;
+      }
+      Future<QueryOutcome> future =
+          completion.submit(
+              () -> queryArchive(source, queryParams, clientKeys, fuzzy, encoding, callingNode));
+      queryFutures.add(future);
+      if (generation != searchGeneration.get()) {
+        future.cancel(true);
+        return;
+      }
+    }
 
-      // see http://dicom.nema.org/medical/dicom/current/output/html/part04.html#sect_C.6
-      addReturnTags(p, CFind.PatientName);
-      addReturnTags(p, CFind.PatientID);
-      addReturnTags(p, CFind.PatientSex);
-      addReturnTags(p, CFind.PatientBirthDate);
-      addReturnTags(p, CFind.IssuerOfPatientID);
+    DicomModel combinedModel = new DicomModel();
+    Map<String, QuerySource> sourceByStudy = new LinkedHashMap<>();
+    Set<String> seenStudyUids = new HashSet<>();
+    List<HttpWarning> warnings = new ArrayList<>();
+    boolean fuzzyRejected = false;
+    int completed = 0;
+    while (completed < sources.size() && generation == searchGeneration.get()) {
+      try {
+        Future<QueryOutcome> future = completion.take();
+        completed++;
+        QueryOutcome outcome = future.get();
+        warnings.addAll(outcome.warnings());
+        fuzzyRejected |= outcome.fuzzyRejected();
+        if (StringUtil.hasText(outcome.error())) {
+          LOGGER.warn("PACS query failed for {}: {}", outcome.source().node(), outcome.error());
+        }
+        if (outcome.model() != null) {
+          mergeQueryModel(
+              combinedModel, outcome.model(), outcome.source(), sourceByStudy, seenStudyUids);
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        return;
+      } catch (ExecutionException | CancellationException e) {
+        LOGGER.warn("A concurrent PACS query did not complete successfully", e);
+      }
+    }
+    if (generation != searchGeneration.get()) {
+      return;
+    }
 
-      addReturnTags(p, CFind.StudyInstanceUID);
-      addReturnTags(p, CFind.StudyDescription);
-      addReturnTags(p, CFind.StudyDate);
-      addReturnTags(p, CFind.StudyTime);
-      addReturnTags(p, CFind.AccessionNumber);
-      addReturnTags(p, CFind.ReferringPhysicianName);
-      addReturnTags(p, CFind.StudyID);
-      addReturnTags(p, new DicomParam(Tag.ModalitiesInStudy));
-      addReturnTags(p, new DicomParam(Tag.NumberOfStudyRelatedSeries));
-      addReturnTags(p, new DicomParam(Tag.NumberOfStudyRelatedInstances));
+    Map<String, QuerySource> finalSources = Map.copyOf(sourceByStudy);
+    List<HttpWarning> finalWarnings = List.copyOf(warnings);
+    boolean finalFuzzyRejected = fuzzyRejected;
+    GuiExecutor.execute(
+        () -> {
+          if (generation != searchGeneration.get()) {
+            return;
+          }
+          studySources = finalSources;
+          tree.setRetrieveTreeModel(new RetrieveTreeModel(combinedModel));
+          tree.revalidate();
+          tree.repaint();
+          refreshStudyTable();
+          progressBar.setEnabled(false);
+          progressBar.setIndeterminate(false);
+          showSearchWarning(finalFuzzyRejected, finalWarnings);
+        });
+    synchronized (queryFutures) {
+      queryFutures.clear();
+    }
+  }
 
+  private QueryOutcome queryArchive(
+      QuerySource source,
+      List<DicomParam> queryParams,
+      Attributes clientKeys,
+      boolean fuzzy,
+      CharsetEncoding encoding,
+      DefaultDicomNode callingNode) {
+    AbstractDicomNode node = source.node();
+    if (node instanceof DefaultDicomNode dicomNode) {
+      List<DicomParam> paramsList = new ArrayList<>(queryParams);
+      paramsList.add(new DicomParam(Tag.SpecificCharacterSet, encoding.getLabel()));
+      addReturnTags(paramsList, CFind.PatientName);
+      addReturnTags(paramsList, CFind.PatientID);
+      addReturnTags(paramsList, CFind.PatientSex);
+      addReturnTags(paramsList, CFind.PatientBirthDate);
+      addReturnTags(paramsList, CFind.IssuerOfPatientID);
+      addReturnTags(paramsList, CFind.StudyInstanceUID);
+      addReturnTags(paramsList, CFind.StudyDescription);
+      addReturnTags(paramsList, CFind.StudyDate);
+      addReturnTags(paramsList, CFind.StudyTime);
+      addReturnTags(paramsList, CFind.AccessionNumber);
+      addReturnTags(paramsList, CFind.ReferringPhysicianName);
+      addReturnTags(paramsList, CFind.StudyID);
+      addReturnTags(paramsList, new DicomParam(Tag.ModalitiesInStudy));
+      addReturnTags(paramsList, new DicomParam(Tag.NumberOfStudyRelatedSeries));
+      addReturnTags(paramsList, new DicomParam(Tag.NumberOfStudyRelatedInstances));
+
+      if (callingNode == null) {
+        return new QueryOutcome(source, null, List.of(), false, "No calling node is configured");
+      }
       AdvancedParams params = new AdvancedParams();
       ConnectOptions connectOptions = new ConnectOptions();
       connectOptions.setConnectTimeout(3000);
@@ -1016,104 +1185,102 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
       if (fuzzy) {
         params.setQueryOptions(EnumSet.of(QueryOption.FUZZY));
       }
-      Attributes clientKeys = RsQuery.clientSideMatchingKeys(p);
-
-      Runnable runnable =
-          () -> {
-            GuiExecutor.execute(
-                () -> {
-                  progressBar.setEnabled(true);
-                  progressBar.setIndeterminate(true);
-                });
-            final DicomState state =
-                CFind.process(
-                    params,
-                    callingNode.getDicomNodeWithOnlyAET(),
-                    node.getDicomNode(),
-                    (Integer) limitSpinner.getValue(),
-                    QueryRetrieveLevel.STUDY,
-                    p.toArray(new DicomParam[0]));
-
-            if (running.get()) {
-              GuiExecutor.execute(
-                  () -> {
-                    progressBar.setEnabled(false);
-                    progressBar.setIndeterminate(false);
-                    displayResult(state, clientKeys);
-                    showSearchWarning(
-                        state.getRejectedQueryOptions().contains(QueryOption.FUZZY), List.of());
-                    if (state.getStatus() != Status.Success) {
-                      int limit = (Integer) limitSpinner.getValue();
-                      String message =
-                          state.getStatus() == Status.Cancel && limit > 0
-                              ? Bundles.format(Messages.getString("query.canceled.limit"), limit)
-                              : state.getMessage();
-                      LOGGER.error("Dicom C-FIND error: {}", message);
-                      JOptionPane.showMessageDialog(
-                          WinUtil.getValidComponent(this),
-                          message,
-                          null,
-                          JOptionPane.ERROR_MESSAGE);
-                    }
-                  });
-            }
-          };
-      process = new QueryProcess(runnable, "DICOM C-FIND", running); // NON-NLS
-      process.start();
-    } else if (selectedItem instanceof final DicomWebNode node) {
-      AuthMethod auth = AuthenticationPersistence.getAuthMethod(node.getAuthMethodUid());
-      if (!OAuth2ServiceFactory.NO_AUTH.equals(auth)) {
-        String oldCode = auth.getCode();
-        authMethod = auth;
-        if (authMethod.getToken() == null) {
-          return;
-        }
-        if (!Objects.equals(oldCode, authMethod.getCode())) {
-          AuthenticationPersistence.saveMethod();
-        }
+      DicomState state =
+          CFind.process(
+              params,
+              callingNode.getDicomNodeWithOnlyAET(),
+              dicomNode.getDicomNode(),
+              0,
+              QueryRetrieveLevel.STUDY,
+              paramsList.toArray(new DicomParam[0]));
+      if (state.getStatus() != Status.Success) {
+        return new QueryOutcome(source, null, List.of(), false, state.getMessage());
       }
+      DicomModel result = buildDicomModel(state, clientKeys);
+      return new QueryOutcome(
+          source,
+          result,
+          List.of(),
+          state.getRejectedQueryOptions().contains(QueryOption.FUZZY),
+          null);
+    }
 
+    if (node instanceof DicomWebNode webNode) {
       Properties props = new Properties();
-      props.setProperty(RsQueryParams.P_DICOMWEB_URL, node.getUrl().toString());
-      Integer limit = (Integer) limitSpinner.getValue();
-      Integer page = (Integer) pageSpinner.getValue();
-      if (limit > 0) {
-        props.setProperty(
-            RsQueryParams.P_PAGE_EXT,
-            String.format("&limit=%d&offset=%d", limit, (page - 1) * limit)); // NON-NLS
+      props.setProperty(RsQueryParams.P_DICOMWEB_URL, webNode.getUrl().toString());
+      RsQuery query =
+          new RsQuery(
+              new DicomModel(), props, queryParams, source.authMethod(), webNode.getHeaders());
+      query.setFuzzyMatching(fuzzy);
+      try {
+        query.call();
+        List<HttpWarning> responseWarnings = query.getWarnings();
+        return new QueryOutcome(
+            source,
+            query.getDicomModel(),
+            responseWarnings,
+            fuzzy && isFuzzyRejected(responseWarnings),
+            null);
+      } catch (Exception e) {
+        return new QueryOutcome(source, null, List.of(), false, e.getMessage());
       }
-      // props.setProperty(RsQueryParams.P_QUERY_EXT, "&includedefaults=false");
-      this.retrieveNode = node;
-      RsQuery rsquery = new RsQuery(new DicomModel(), props, p, authMethod, node.getHeaders());
-      rsquery.setFuzzyMatching(fuzzy);
-      Runnable runnable =
-          () -> {
-            try {
-              GuiExecutor.execute(
-                  () -> {
-                    progressBar.setEnabled(true);
-                    progressBar.setIndeterminate(true);
-                  });
-              rsquery.call();
-              if (running.get()) {
-                GuiExecutor.execute(
-                    () -> {
-                      progressBar.setEnabled(false);
-                      progressBar.setIndeterminate(false);
-                      tree.setRetrieveTreeModel(new RetrieveTreeModel(rsquery.getDicomModel()));
-                      tree.revalidate();
-                      tree.repaint();
-                      refreshStudyTable();
-                      List<HttpWarning> warnings = rsquery.getWarnings();
-                      showSearchWarning(fuzzy && isFuzzyRejected(warnings), warnings);
-                    });
-              }
-            } catch (Exception e) {
-              LOGGER.error("", e);
-            }
-          };
-      process = new QueryProcess(runnable, "QIDO-RS", running); // NON-NLS
-      process.start();
+    }
+    return new QueryOutcome(source, null, List.of(), false, "Unsupported PACS type");
+  }
+
+  private static DicomModel buildDicomModel(DicomState state, Attributes clientKeys) {
+    DicomModel dicomModel = new DicomModel();
+    List<Attributes> items = state.getDicomRSP();
+    if (items != null) {
+      for (Attributes item : items) {
+        if (item != null && RsQuery.matchesClientSide(item, clientKeys)) {
+          RsQuery.populateDicomModel(dicomModel, item);
+        }
+      }
+    }
+    return dicomModel;
+  }
+
+  private static void mergeQueryModel(
+      DicomModel destination,
+      DicomModel sourceModel,
+      QuerySource source,
+      Map<String, QuerySource> sourceByStudy,
+      Set<String> seenStudyUids) {
+    for (MediaSeriesGroup sourcePatient : sourceModel.getChildren(MediaSeriesGroupNode.rootNode)) {
+      String patientUid = Objects.toString(sourcePatient.getTagValue(TagW.PatientPseudoUID), null);
+      if (!StringUtil.hasText(patientUid)) {
+        continue;
+      }
+      MediaSeriesGroup patient =
+          destination.getHierarchyNode(MediaSeriesGroupNode.rootNode, patientUid);
+      if (patient == null) {
+        patient =
+            new MediaSeriesGroupNode(
+                TagW.PatientPseudoUID, patientUid, DicomModel.patient.tagView());
+        copyGroupTags(sourcePatient, patient);
+        destination.addHierarchyNode(MediaSeriesGroupNode.rootNode, patient);
+      }
+      for (MediaSeriesGroup sourceStudy : sourceModel.getChildren(sourcePatient)) {
+        String studyUid = TagD.getTagValue(sourceStudy, Tag.StudyInstanceUID, String.class);
+        if (!StringUtil.hasText(studyUid) || !seenStudyUids.add(studyUid)) {
+          continue;
+        }
+        MediaSeriesGroup study =
+            new MediaSeriesGroupNode(
+                TagD.getUID(Level.STUDY), studyUid, DicomModel.study.tagView());
+        copyGroupTags(sourceStudy, study);
+        destination.addHierarchyNode(patient, study);
+        sourceByStudy.put(studyUid, source);
+      }
+    }
+  }
+
+  private static void copyGroupTags(MediaSeriesGroup source, MediaSeriesGroup destination) {
+    var tags = source.getTagEntrySetIterator();
+    while (tags.hasNext()) {
+      var entry = tags.next();
+      destination.setTag(entry.getKey(), entry.getValue());
     }
   }
 
@@ -1296,6 +1463,11 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
   protected void updateChanges() {}
 
   protected void stopCurrentProcess() {
+    searchGeneration.incrementAndGet();
+    synchronized (queryFutures) {
+      queryFutures.forEach(future -> future.cancel(true));
+      queryFutures.clear();
+    }
     final QueryProcess t = process;
     if (t != null) {
       process = null;
@@ -1309,13 +1481,17 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
           tree.setRetrieveTreeModel(new RetrieveTreeModel());
           tree.revalidate();
           tree.repaint();
+          studySources = Map.of();
+          refreshStudyTable();
         });
   }
 
   @Override
   public void closeAdditionalWindow() {
     applyChange();
-    executor.shutdown();
+    stopCurrentProcess();
+    executor.shutdownNow();
+    queryExecutor.shutdownNow();
   }
 
   @Override
@@ -1392,6 +1568,11 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
 
   /** Runs the series level query matching the archive type, null when it failed. */
   private List<Attributes> querySeries(Object selectedItem, String studyUid) {
+    return querySeries(selectedItem, studyUid, authMethod);
+  }
+
+  private List<Attributes> querySeries(
+      Object selectedItem, String studyUid, AuthMethod sourceAuth) {
     try {
       if (selectedItem instanceof DefaultDicomNode node) {
         return findSeries(node, studyUid);
@@ -1400,7 +1581,7 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
         String url = RsQueryResult.seriesQueryUrl(node.getUrl().toString(), studyUid, null);
         LOGGER.debug(RsQueryResult.QIDO_REQUEST, url);
         return RsQueryResult.parseJSON(
-            url, authMethod, RsQueryResult.jsonQueryParameters(node.getHeaders()));
+            url, sourceAuth, RsQueryResult.jsonQueryParameters(node.getHeaders()));
       }
     } catch (Exception e) {
       LOGGER.error("Query the series of study {}", studyUid, e);
@@ -1470,7 +1651,16 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     return list;
   }
 
-  private record StudyRow(MediaSeriesGroup patient, MediaSeriesGroup study) {}
+  private record QuerySource(AbstractDicomNode node, AuthMethod authMethod) {}
+
+  private record QueryOutcome(
+      QuerySource source,
+      DicomModel model,
+      List<HttpWarning> warnings,
+      boolean fuzzyRejected,
+      String error) {}
+
+  private record StudyRow(MediaSeriesGroup patient, MediaSeriesGroup study, QuerySource source) {}
 
   private record SeriesRow(MediaSeriesGroup study, Series<?> series) {}
 
@@ -1515,7 +1705,7 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
         case 5 -> studyValue(row.study(), Tag.ModalitiesInStudy);
         case 6 -> studyValue(row.study(), Tag.StudyDescription);
         case 7 -> studyValue(row.study(), Tag.ReferringPhysicianName);
-        case 8 -> String.valueOf(comboDestinationNode.getSelectedItem());
+        case 8 -> row.source() == null ? "" : row.source().node().toString();
         default -> "";
       };
     }
@@ -1604,7 +1794,8 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     List<StudyRow> rows = new ArrayList<>();
     for (MediaSeriesGroup patient : model.getChildren(MediaSeriesGroupNode.rootNode)) {
       for (MediaSeriesGroup study : model.getChildren(patient)) {
-        rows.add(new StudyRow(patient, study));
+        String studyUid = TagD.getTagValue(study, Tag.StudyInstanceUID, String.class);
+        rows.add(new StudyRow(patient, study, studySources.get(studyUid)));
       }
     }
     selectedTableStudy = null;
@@ -1624,10 +1815,12 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     seriesTable.clearSelection();
     seriesTableModel.setRows(null, List.of());
     String studyUid = TagD.getTagValue(row.study(), Tag.StudyInstanceUID, String.class);
-    Object archive = comboDestinationNode.getSelectedItem();
+    QuerySource source = row.source();
+    Object archive = source == null ? comboDestinationNode.getSelectedItem() : source.node();
+    AuthMethod sourceAuth = source == null ? authMethod : source.authMethod();
     executor.execute(
         () -> {
-          List<Attributes> datasets = querySeries(archive, studyUid);
+          List<Attributes> datasets = querySeries(archive, studyUid, sourceAuth);
           GuiExecutor.execute(
               () -> {
                 if (selectedTableStudy != row.study() || datasets == null) {
@@ -1654,7 +1847,8 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     if (seriesIndex < 0) {
       selection.addStudy(studyUid);
     } else {
-      SeriesRow series = seriesTableModel.getSeries(seriesTable.convertRowIndexToModel(seriesIndex));
+      SeriesRow series =
+          seriesTableModel.getSeries(seriesTable.convertRowIndexToModel(seriesIndex));
       String seriesUid = TagD.getTagValue(series.series(), Tag.SeriesInstanceUID, String.class);
       if (StringUtil.hasText(seriesUid)) {
         selection.addSeries(studyUid, seriesUid);
@@ -1664,21 +1858,23 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
   }
 
   private void importPatientAndClose(StudyRow selected) {
-    RetrieveSelection selection = new RetrieveSelection();
+    Map<QuerySource, RetrieveSelection> selections = new LinkedHashMap<>();
     for (int i = 0; i < studyTableModel.getRowCount(); i++) {
       StudyRow row = studyTableModel.getStudy(i);
       if (row.patient() == selected.patient()) {
         String uid = TagD.getTagValue(row.study(), Tag.StudyInstanceUID, String.class);
         if (StringUtil.hasText(uid)) {
-          selection.addStudy(uid);
+          selections.computeIfAbsent(row.source(), _ -> new RetrieveSelection()).addStudy(uid);
         }
       }
     }
     DicomModel explorerModel = getExplorerDicomModel();
-    if (selection.isEmpty() || explorerModel == null) {
+    if (selections.values().stream().allMatch(RetrieveSelection::isEmpty)
+        || explorerModel == null) {
       return;
     }
-    runRetrieve(selection, explorerModel);
+    selections.forEach(
+        (source, retrieveSelection) -> runRetrieve(retrieveSelection, explorerModel, source));
     java.awt.Window dialog = SwingUtilities.getWindowAncestor(this);
     if (dialog != null) {
       dialog.dispose();
@@ -1689,8 +1885,19 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     int studyIndex = studyTable.getSelectedRow();
     int seriesIndex = seriesTable.getSelectedRow();
     if (studyIndex >= 0 && seriesIndex >= 0) {
-      runRetrieve(selectionForCurrentRows(), getExplorerDicomModel());
+      runRetrieve(selectionForCurrentRows(), getExplorerDicomModel(), getSelectedQuerySource());
     }
+  }
+
+  private QuerySource getSelectedQuerySource() {
+    int selected = studyTable.getSelectedRow();
+    if (selected >= 0) {
+      StudyRow row = studyTableModel.getStudy(studyTable.convertRowIndexToModel(selected));
+      if (row.source() != null) {
+        return row.source();
+      }
+    }
+    return new QuerySource((AbstractDicomNode) comboDestinationNode.getSelectedItem(), authMethod);
   }
 
   private DicomModel getExplorerDicomModel() {
@@ -1698,28 +1905,46 @@ public class DicomQrView extends AbstractItemDialogPage implements ImportDicom {
     return view != null && view.getDataExplorerModel() instanceof DicomModel model ? model : null;
   }
 
-  private void runRetrieve(RetrieveSelection selection, DicomModel explorerModel) {
+  private void runRetrieve(
+      RetrieveSelection selection, DicomModel explorerModel, QuerySource source) {
     if (selection.isEmpty() || explorerModel == null) {
       return;
     }
-    Object selectedItem = comboDestinationNode.getSelectedItem();
-    if (selectedItem instanceof DicomWebNode webNode && webNode.getWebType() == WebType.QIDORS) {
+    QuerySource selectedSource =
+        source == null
+            ? new QuerySource(
+                (AbstractDicomNode) comboDestinationNode.getSelectedItem(), authMethod)
+            : source;
+    if (selectedSource.node() == null) {
+      return;
+    }
+    DicomWebNode webRetrieveNode = null;
+    if (selectedSource.node() instanceof DicomWebNode webNode
+        && webNode.getWebType() == WebType.QIDORS) {
       List<AbstractDicomNode> webNodes =
           AbstractDicomNode.loadDicomNodes(
               AbstractDicomNode.Type.WEB, AbstractDicomNode.UsageType.RETRIEVE, WebType.WADORS);
       String host = RetrieveTask.getHostname(webNode.getUrl().getHost());
       String message = Messages.getString("DicomQrView.no.url.matches.with.the.qido");
-      DicomWebNode wnode = RetrieveTask.getWadoUrl(this, host, webNodes, message);
-      if (wnode != null) {
-        retrieveNode = wnode;
+      webRetrieveNode = RetrieveTask.getWadoUrl(this, host, webNodes, message);
+      if (webRetrieveNode == null) {
+        return;
       }
+      retrieveNode = webRetrieveNode;
     }
-    executor.execute(new RetrieveTask(selection, explorerModel, this));
+    executor.execute(
+        new RetrieveTask(
+            selection,
+            explorerModel,
+            this,
+            selectedSource.node(),
+            webRetrieveNode,
+            selectedSource.authMethod()));
   }
 
   @Override
   public void importDICOM(DicomModel explorerDcmModel, JProgressBar info) {
-    runRetrieve(selectionForCurrentRows(), explorerDcmModel);
+    runRetrieve(selectionForCurrentRows(), explorerDcmModel, getSelectedQuerySource());
   }
 
   public JComboBox<AbstractDicomNode> getComboDestinationNode() {
